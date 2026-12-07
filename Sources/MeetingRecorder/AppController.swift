@@ -15,6 +15,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var tickCount = 0
     private var signalSources: [DispatchSourceSignal] = []
     private var micUsers: [MicUser] = []
+    private var iconState: StatusIcon.State?
     /// Permission states are refreshed in the background: the system-audio check is an IPC call.
     private var micPermission = PermissionState.unknown
     private var systemAudioPermission = PermissionState.unknown
@@ -34,10 +35,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         recorder.onChange = { [weak self] in self?.refresh() }
         recorder.recoverLeftovers()
-        monitor.onUpdate = { [weak self] users in
-            self?.logMicUsersIfChanged(users)
-            self?.micUsers = users
-            self?.recorder.handle(users)
+        monitor.onUpdate = { [weak self] activity in
+            self?.logMicUsersIfChanged(activity.micUsers)
+            self?.micUsers = activity.micUsers
+            self?.recorder.handle(activity)
         }
         monitor.start()
 
@@ -67,6 +68,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.autosaveName = autosaveName
         statusItem.isVisible = true
+        statusItem.button?.imagePosition = .imageOnly
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
@@ -153,37 +155,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refresh() {
         guard let button = statusItem?.button else { return }
-        let (symbol, color) = iconState()
-        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "MeetingRecorder") {
-            if let color {
-                let configured = image.withSymbolConfiguration(.init(paletteColors: [color])) ?? image
-                configured.isTemplate = false
-                button.image = configured
-            } else {
-                image.isTemplate = true
-                button.image = image
-            }
+        let state = currentIconState()
+        if state != iconState {
+            iconState = state
+            button.image = StatusIcon.image(for: state)
         }
         let status = statusText()
         button.toolTip = "MeetingRecorder — \(status)"
         statusLine?.title = status
     }
 
-    private func iconState() -> (String, NSColor?) {
+    private func currentIconState() -> StatusIcon.State {
         if recorder.session != nil {
-            return recorder.micReleasedAt == nil ? ("record.circle.fill", .systemRed) : ("record.circle", .systemOrange)
+            return recorder.secondsUntilSave == nil ? .recording : .endingSoon
         }
-        if !problems().isEmpty { return ("exclamationmark.triangle", nil) }
-        if recorder.pausedUntil != nil { return ("mic.slash", nil) }
-        return ("mic", nil)
+        if !problems().isEmpty { return .problem }
+        if recorder.pausedUntil != nil { return .paused }
+        return .idle
     }
 
     private func statusText() -> String {
         if let session = recorder.session {
             let elapsed = Format.duration(Date().timeIntervalSince(session.startedAt))
-            if let released = recorder.micReleasedAt {
-                let left = max(0, ConfigStore.shared.config.micReleaseGraceSeconds - Date().timeIntervalSince(released))
-                return "Call ended? Saving in \(Int(left)) s unless the mic comes back"
+            if let left = recorder.secondsUntilSave {
+                return "Call ended? Saving in \(Int(left)) s unless it resumes"
+            }
+            if recorder.micReleasedAt != nil {
+                return "Recording \(session.displayName) — \(elapsed) (microphone released, call audio still playing)"
             }
             return "Recording \(session.displayName) — \(elapsed)"
         }

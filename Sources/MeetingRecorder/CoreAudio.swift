@@ -132,6 +132,32 @@ enum CA {
         return device
     }
 
+    static func transportType(_ device: AudioObjectID) -> UInt32 {
+        (try? read(device, kAudioDevicePropertyTransportType, initial: UInt32(0))) ?? 0
+    }
+
+    static func isBluetooth(_ device: AudioObjectID) -> Bool {
+        let transport = transportType(device)
+        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    /// The microphone to use when the call app's own device is not visible to us.
+    /// Opening a Bluetooth microphone switches the headset into its low-quality call mode, and the
+    /// call app may not be using it, so a built-in microphone is preferred over a Bluetooth default.
+    static func fallbackInputDevice() -> AudioObjectID? {
+        guard let preferred = defaultInputDevice() else { return nil }
+        guard isBluetooth(preferred) else { return preferred }
+        let builtIn = allDevices().first { device in
+            transportType(device) == kAudioDeviceTransportTypeBuiltIn && usableInputDevice(device) != nil
+        }
+        return builtIn ?? preferred
+    }
+
+    /// Sample rate of the device's first input stream right now.
+    static func inputSampleRate(_ device: AudioObjectID) -> Double? {
+        inputFormat(device)?.mSampleRate
+    }
+
     // MARK: Processes
 
     /// All processes known to the audio server (macOS 14+).

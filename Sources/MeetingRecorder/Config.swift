@@ -17,6 +17,11 @@ struct AppConfig: Codable, Equatable {
     var ignoredBundleIDs: [String]
     /// Background processes that should count as calls even though they are not regular apps.
     var alwaysRecordBundleIDs: [String]
+    /// Browsers play the audio of all their tabs from one process, so a browser playing audio does
+    /// not show that a call in it is still going on. For other call apps it does: some (e.g. Slack
+    /// huddles) release the microphone while you are muted, and the recording continues as long
+    /// as the app keeps playing audio.
+    var browserBundleIDs: [String]
     /// AAC bit rate of the stereo output file.
     var aacBitRate: Int
     /// Show macOS notifications when a recording starts and is saved.
@@ -48,6 +53,17 @@ struct AppConfig: Codable, Equatable {
             "com.apple.avconferenced",         // FaceTime and phone calls via iPhone
             "com.apple.FaceTime",
         ],
+        browserBundleIDs: [
+            "com.google.Chrome",
+            "com.apple.Safari",
+            "org.mozilla.firefox",
+            "company.thebrowser.Browser",       // Arc
+            "com.microsoft.edgemac",
+            "com.brave.Browser",
+            "com.operasoftware.Opera",
+            "com.vivaldi.Vivaldi",
+            "org.chromium.Chromium",
+        ],
         aacBitRate: 96_000,
         notifications: true,
         minimumFreeDiskGB: 2
@@ -69,6 +85,7 @@ extension AppConfig {
             tailAfterMicReleaseSeconds: try c.decodeIfPresent(Double.self, forKey: .tailAfterMicReleaseSeconds) ?? d.tailAfterMicReleaseSeconds,
             ignoredBundleIDs: try c.decodeIfPresent([String].self, forKey: .ignoredBundleIDs) ?? d.ignoredBundleIDs,
             alwaysRecordBundleIDs: try c.decodeIfPresent([String].self, forKey: .alwaysRecordBundleIDs) ?? d.alwaysRecordBundleIDs,
+            browserBundleIDs: try c.decodeIfPresent([String].self, forKey: .browserBundleIDs) ?? d.browserBundleIDs,
             aacBitRate: try c.decodeIfPresent(Int.self, forKey: .aacBitRate) ?? d.aacBitRate,
             notifications: try c.decodeIfPresent(Bool.self, forKey: .notifications) ?? d.notifications,
             minimumFreeDiskGB: try c.decodeIfPresent(Double.self, forKey: .minimumFreeDiskGB) ?? d.minimumFreeDiskGB

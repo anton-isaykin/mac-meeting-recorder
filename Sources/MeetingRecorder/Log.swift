@@ -17,7 +17,13 @@ enum Log {
         return formatter
     }()
 
-    private static let handle: FileHandle? = {
+    // Owned by `queue`.
+    private static var handle: FileHandle?
+    private static var fileSize: UInt64 = 0
+
+    /// Opens the log file, first moving it to MeetingRecorder.1.log if it has grown too big.
+    private static func openFile() {
+        try? handle?.close()
         let fm = FileManager.default
         try? fm.createDirectory(at: Paths.logsDirectory, withIntermediateDirectories: true)
         let url = Paths.logFile
@@ -29,10 +35,9 @@ enum Log {
         if !fm.fileExists(atPath: url.path) {
             fm.createFile(atPath: url.path, contents: nil)
         }
-        let handle = try? FileHandle(forWritingTo: url)
-        _ = try? handle?.seekToEnd()
-        return handle
-    }()
+        handle = try? FileHandle(forWritingTo: url)
+        fileSize = (try? handle?.seekToEnd()) ?? 0
+    }
 
     static func info(_ message: String) {
         write("INFO", message)
@@ -59,7 +64,9 @@ enum Log {
         queue.async {
             let line = "\(formatter.string(from: now)) [\(level)] \(message)\n"
             guard let data = line.data(using: .utf8) else { return }
+            if handle == nil || fileSize > maxFileSize { openFile() }
             try? handle?.write(contentsOf: data)
+            fileSize += UInt64(data.count)
             if echoToStderr {
                 FileHandle.standardError.write(data)
             }

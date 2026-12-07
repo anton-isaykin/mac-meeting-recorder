@@ -18,6 +18,7 @@ final class TrackWriter {
     private let queue: DispatchQueue
     private var handle: FileHandle?
     private var flushedFrames: Int64 = 0
+    private var syncedFrames: Int64 = 0
     private var pending: [Int16] = []
     private var failed = false
 
@@ -28,6 +29,8 @@ final class TrackWriter {
     /// Timing differences below this are ignored (resampler latency, buffer jitter).
     private let toleranceFrames = Int64(0.040 * TrackWriter.sampleRate)
     private let flushThreshold = Int(TrackWriter.sampleRate / 2)
+    /// Written audio is forced onto the disk this often, so a power loss costs at most a few seconds.
+    private let syncInterval = Int64(5 * TrackWriter.sampleRate)
 
     init(name: String, url: URL, t0HostTime: UInt64) throws {
         self.name = name
@@ -108,6 +111,10 @@ final class TrackWriter {
         do {
             try handle.write(contentsOf: data)
             flushedFrames += Int64(pending.count)
+            if flushedFrames - syncedFrames >= syncInterval {
+                try handle.synchronize()
+                syncedFrames = flushedFrames
+            }
         } catch {
             fail(error)
         }

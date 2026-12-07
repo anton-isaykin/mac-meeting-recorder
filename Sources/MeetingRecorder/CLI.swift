@@ -69,7 +69,7 @@ enum CLI {
         print("Recordings folder: \(config.recordingsURL.path)")
         print("")
 
-        let users = MicMonitor.scan(config: config)
+        let users = MicMonitor.scan(config: config).micUsers
         if users.isEmpty {
             print("No process is using the microphone.")
         } else {

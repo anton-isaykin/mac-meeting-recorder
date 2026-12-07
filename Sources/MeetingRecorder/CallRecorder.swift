@@ -1,19 +1,26 @@
 import Foundation
 
 /// Decides when to record. Starts a session as soon as a call app takes the microphone,
-/// keeps it running through short mic releases (the grace window), and hands finished
-/// sessions to the Finalizer. Must be used from the main thread.
+/// keeps it running while the call goes on, and hands finished sessions to the Finalizer.
+///
+/// The call is over when the call app has released the microphone and, unless it is a browser,
+/// stopped playing audio (some apps release the microphone while you are muted), and neither
+/// came back within the grace window. Must be used from the main thread.
 final class CallRecorder {
     var onChange: (() -> Void)?
 
     private(set) var session: RecordingSession?
     /// When the call app released the microphone; nil while it holds it.
     private(set) var micReleasedAt: Date?
+    /// After the mic release: the call app is still playing audio, so the call goes on.
+    private(set) var callAppStillPlaying = false
     private(set) var savingCount = 0
     private(set) var lastError: String?
     private(set) var lastSavedURL: URL?
 
-    private var graceTimer: Timer?
+    /// After the mic release: the last moment the call was known to be on.
+    private var lastCallActivity: Date?
+    private var lastActivitySaved = Date.distantPast
     private var diskTimer: Timer?
     /// After a manual stop/discard (or a failed start) wait until the mic is free before auto-recording again.
     private var suppressUntilMicFree = false
@@ -29,25 +36,63 @@ final class CallRecorder {
         set { UserDefaults.standard.set(newValue, forKey: "pausedUntil") }
     }
 
+    /// Seconds until the recording is saved, while waiting to see whether the call is over.
+    var secondsUntilSave: Double? {
+        guard micReleasedAt != nil, !callAppStillPlaying, let lastCallActivity else { return nil }
+        return max(0, config.micReleaseGraceSeconds - Date().timeIntervalSince(lastCallActivity))
+    }
+
     // MARK: Input from the microphone monitor
 
-    func handle(_ users: [MicUser]) {
-        let calls = users.filter(\.isCall)
+    func handle(_ activity: AudioActivity) {
+        let calls = activity.micUsers.filter(\.isCall)
         if calls.isEmpty { suppressUntilMicFree = false }
 
         if let session {
             session.update(calls: calls)
             guard !session.manual else { return }
-            if calls.isEmpty {
-                if micReleasedAt == nil { micReleased() }
-            } else if micReleasedAt != nil {
-                micReacquired()
+            if !calls.isEmpty {
+                if micReleasedAt != nil { micReacquired() }
+                return
+            }
+            let now = Date()
+            if micReleasedAt == nil { micReleased(at: now) }
+            trackCallAudio(session, playingApps: activity.playingApps, now: now)
+            if let lastCallActivity, now.timeIntervalSince(lastCallActivity) >= config.micReleaseGraceSeconds {
+                Log.info("The call app left the microphone and its audio alone for the grace period; the call is over")
+                finish(discard: false)
             }
             return
         }
 
         guard let trigger = calls.first, pausedUntil == nil, !suppressUntilMicFree else { return }
         start(trigger: trigger, manual: false)
+    }
+
+    /// After the mic release: while a (non-browser) call app keeps playing audio, the call goes on.
+    private func trackCallAudio(_ session: RecordingSession, playingApps: Set<String>, now: Date) {
+        let browsers = config.browserBundleIDs
+        let playing = session.callAppIDs.contains { id in
+            playingApps.contains(id) && !MicMonitor.matches(id, browsers)
+        }
+        if playing {
+            if !callAppStillPlaying {
+                callAppStillPlaying = true
+                session.note("\(session.displayName) is still playing audio; the call goes on (muted?)")
+                onChange?()
+            }
+            lastCallActivity = now
+            // Keep session.json current, so a crash does not trim away the rest of the call.
+            if now.timeIntervalSince(lastActivitySaved) >= 10 {
+                session.callStillActive(at: now)
+                lastActivitySaved = now
+            }
+        } else if callAppStillPlaying {
+            callAppStillPlaying = false
+            if let lastCallActivity { session.callStillActive(at: lastCallActivity) }
+            session.note("\(session.displayName) stopped playing audio")
+            onChange?()
+        }
     }
 
     // MARK: Commands
@@ -58,8 +103,9 @@ final class CallRecorder {
     }
 
     func stop() {
-        guard session != nil else { return }
+        guard let session else { return }
         suppressUntilMicFree = true
+        session.markSavedByUser()
         finish(discard: false)
     }
 
@@ -96,7 +142,6 @@ final class CallRecorder {
 
     /// The app is quitting: close the tracks quickly; the next launch converts them.
     func shutdown() {
-        graceTimer?.invalidate()
         diskTimer?.invalidate()
         if let session {
             session.stopAndWait(timeout: 3)
@@ -126,7 +171,7 @@ final class CallRecorder {
             }
             let newSession = try RecordingSession(root: root, trigger: trigger, manual: manual)
             session = newSession
-            micReleasedAt = nil
+            resetCallEnd()
             lastError = nil
             newSession.start()
             startDiskTimer()
@@ -139,34 +184,35 @@ final class CallRecorder {
         onChange?()
     }
 
-    private func micReleased() {
-        let now = Date()
-        micReleasedAt = now
-        session?.micReleased(at: now)
-        graceTimer?.invalidate()
-        graceTimer = Timer.scheduledTimer(withTimeInterval: config.micReleaseGraceSeconds, repeats: false) { [weak self] _ in
-            Log.info("Microphone stayed free for the grace period; the call is over")
-            self?.finish(discard: false)
-        }
+    private func micReleased(at date: Date) {
+        micReleasedAt = date
+        lastCallActivity = date
+        lastActivitySaved = date
+        session?.micReleased(at: date)
         onChange?()
     }
 
     private func micReacquired() {
-        micReleasedAt = nil
-        graceTimer?.invalidate()
-        graceTimer = nil
+        resetCallEnd()
         session?.micReacquired()
         onChange?()
     }
 
+    private func resetCallEnd() {
+        micReleasedAt = nil
+        lastCallActivity = nil
+        callAppStillPlaying = false
+    }
+
     private func finish(discard: Bool) {
         guard let session else { return }
-        graceTimer?.invalidate()
-        graceTimer = nil
         diskTimer?.invalidate()
         diskTimer = nil
+        if micReleasedAt != nil, let lastCallActivity {
+            session.callStillActive(at: lastCallActivity)
+        }
         self.session = nil
-        micReleasedAt = nil
+        resetCallEnd()
 
         if discard {
             session.stop { dir in

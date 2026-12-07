@@ -75,7 +75,7 @@ enum Finalizer {
             try? fm.removeItem(at: dir)
             return .discarded("no audio was captured")
         }
-        if !info.manual && callSeconds < config.minimumCallSeconds {
+        if !info.manual && info.savedByUser != true && callSeconds < config.minimumCallSeconds {
             try? fm.removeItem(at: dir)
             return .discarded("call lasted \(Int(callSeconds)) s, shorter than \(Int(config.minimumCallSeconds)) s")
         }

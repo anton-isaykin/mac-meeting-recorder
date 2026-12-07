@@ -15,11 +15,14 @@ the microphone goes to the left channel, system audio to the right. See README.m
 - `Sources/MeetingRecorder/`
   - `main.swift`: CLI dispatch, then the manual-launch hand-off to launchd, then a single-instance lock, then the app.
   - `AppController.swift`: status item, menu, wiring, sleep and signal handling.
+  - `StatusIcon.swift`: the menu bar icon (a cassette drawn in code, one image per state).
   - `MicMonitor.swift`: polls `kAudioHardwarePropertyProcessObjectList` with
     `kAudioProcessPropertyIsRunningInput` and classifies each process (ignore list,
     always-record list, otherwise "regular app = call"). `AppResolver` maps helpers to the owning app
     (it uses the private `responsibility_get_pid_responsible_for_pid` through dlsym, with fallbacks).
-  - `CallRecorder.swift`: state machine (idle, recording, grace after mic release, paused), manual
+  - `CallRecorder.swift`: state machine (idle, recording, grace after mic release, paused). After the mic
+    release the call goes on while a non-browser call app still plays audio (apps that release the mic
+    on mute). Also manual
     commands, finalize queue, crash recovery.
   - `RecordingSession.swift`: one recording. It owns the mic `DeviceCapture`, which follows the call app's input
     device, and the system `DeviceCapture` on a `SystemAudioTap`. It also keeps `session.json`.
@@ -50,13 +53,19 @@ the microphone goes to the left channel, system audio to the right. See README.m
 
 - Keep the signing identity stable. Microphone and System Audio permissions are bound to the
   signature; ad-hoc builds lose them on every rebuild.
-- Never hold the microphone longer than the call app does (`micWanted`), and never open an input
-  device the call app is not using. Opening a Bluetooth mic forces the headset into low-quality call mode.
-- Raw tracks must stay crash-proof (headerless PCM, flushed every 0.5 s). Do not switch them to a
+- Never hold the microphone longer than the call app does (`micWanted`, and no call app means no
+  microphone in an automatic recording), and never open an input device the call app is not using.
+  Opening a Bluetooth mic forces the headset into low-quality call mode. The one exception: when the call
+  app's device is invisible to us (a private voice-processing device), `CA.fallbackInputDevice()` picks the
+  default input, but a built-in mic instead of a Bluetooth one.
+- Raw tracks must stay crash-proof (headerless PCM, written every 0.5 s, fsynced every 5 s). Do not switch them to a
   container that needs finalizing (m4a/caf with a trailing index) without a recovery path.
 - Both tracks share one timeline (`t0` host time). Anything that adds or removes samples must go
   through `TrackWriter`'s alignment, or the channels drift apart.
-- Everything that touches `RecordingSession`, `CallRecorder` or the UI runs on the main thread. Capture callbacks
-  run on per-device queues, and writers on their own queues.
+- Threading: `CallRecorder`, the UI and `RecordingSession`'s public API run on the main thread.
+  `RecordingSession` does its device work on two private serial queues (mic, system audio), because
+  Core Audio calls can block for minutes (e.g. while a permission prompt is open) and must never stall
+  the main thread or each other. `MicMonitor` scans on a background queue. Capture callbacks run on
+  per-device queues, writers on their own queues.
 - User-facing text and docs are in English.
 - Git: work on `main`. Do not leave other branches behind.

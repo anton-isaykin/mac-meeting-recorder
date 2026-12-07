@@ -53,11 +53,15 @@ System Settings › General › Login Items, the app will not start at login.
   up to 5 minutes while the silence lasts). Each restart is listed in the recording's `events`.
 - **End of a call.** When the call app releases the microphone, the app waits 60 seconds
   (some apps release the mic for a moment). If the mic comes back, the same recording goes
-  on. Otherwise the file is saved and trimmed to 5 seconds after the mic was released.
+  on. Some apps (e.g. Slack huddles) release the microphone while you are muted: as long as the
+  call app keeps playing audio, the call counts as ongoing and the 60 seconds start only after
+  it stops. Browsers are the exception (one browser process plays every tab), so for calls in a
+  browser only the microphone counts. The file is trimmed to 5 seconds after the call ended.
 - **Short recordings.** Calls shorter than 30 seconds are deleted automatically (Telegram
-  voice messages, mic checks). Recordings you start by hand are always kept.
+  voice messages, mic checks). Recordings you start by hand, and calls you end with
+  **Stop and Save Recording**, are always kept.
 - **Crash safety.** While recording, each channel is written as raw PCM to
-  `~/CallRecordings/.inprogress/<id>/`. That format stays readable after a crash or power loss. When
+  `~/CallRecordings/.inprogress/<id>/`, forced to disk every 5 seconds. That format stays readable after a crash or power loss. When
   the call ends, it is encoded into the final file. If the app crashes, is killed, or the
   Mac reboots mid-call, the next launch finishes the interrupted recording.
 - **Keeping it running.** launchd starts the app at login and restarts it within about 10 seconds
@@ -109,13 +113,15 @@ other participants. The left channel then contains their voices too, so prefer t
 
 ## Menu
 
-The icon shows the state:
+The icon is a small cassette:
 
-- 🎙 — waiting
-- red ⏺ — recording
-- orange ⏺ — the call app released the mic, waiting to see if the call is over
-- 🎙 with a slash — auto-recording paused
-- ⚠ — something needs attention (a permission, an error)
+- outline — waiting for a call
+- solid red — recording
+- solid orange — the call seems to be over; the recording is saved unless it resumes
+- crossed out — auto-recording paused
+- with a **!** badge — something needs attention (a permission, an error)
+
+If you cannot see it, see [Troubleshooting](#troubleshooting).
 
 From the menu you can stop and save, discard, discard and always ignore the current app,
 start a recording by hand, pause auto-recording (1 h, 3 h, until tomorrow 06:00), open the
@@ -135,6 +141,7 @@ Changes are picked up within a few seconds; missing keys fall back to defaults.
 | `tailAfterMicReleaseSeconds` | `5` | audio kept after the mic was released |
 | `ignoredBundleIDs` | Spokenly, ChatGPT, Claude, Raycast, OBS, Voice Memos, QuickTime, Photo Booth, Siri, terminals | apps that never trigger a recording (prefix match) |
 | `alwaysRecordBundleIDs` | FaceTime / `avconferenced` | background processes that do count as calls |
+| `browserBundleIDs` | Chrome, Safari, Firefox, Arc, Edge, Brave, Opera, Vivaldi, Chromium | apps whose playing audio does not keep a call going after the mic is released |
 | `aacBitRate` | `96000` | bit rate of the output file |
 | `notifications` | `true` | start / saved banners |
 | `minimumFreeDiskGB` | `2` | do not start below this free space |

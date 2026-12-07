@@ -19,8 +19,12 @@ struct SessionInfo: Codable {
     var apps: [String] = []
     var bundleIDs: [String] = []
     var micDevices: [String] = []
-    /// Set while the call app has released the microphone; used to trim the tail.
+    /// Set once the call app has released the microphone: the last moment the call was known to be
+    /// going on (the release itself, or later while the call app kept playing audio). The recording
+    /// is trimmed a few seconds after it.
     var micReleasedAt: Date?
+    /// The user chose Stop and Save: keep the recording even if it is shorter than the minimum.
+    var savedByUser: Bool?
     var events: [Event] = []
 
     static let fileName = "session.json"
@@ -66,6 +70,8 @@ final class RecordingSession {
 
     var micDeviceName: String? { locked { _micDeviceName } }
     var isCapturingSystemAudio: Bool { locked { _systemActive } }
+    /// Bundle IDs of the call apps seen during this recording.
+    var callAppIDs: Set<String> { locked { Set(info.bundleIDs) } }
 
     private let micWriter: TrackWriter
     private let systemWriter: TrackWriter
@@ -172,6 +178,22 @@ final class RecordingSession {
         }
     }
 
+    /// The call app no longer holds the microphone but is still playing audio, so the call goes on
+    /// (some apps release the microphone while you are muted). Moves the end of the call forward.
+    func callStillActive(at date: Date) {
+        mutateInfo { $0.micReleasedAt = date }
+    }
+
+    func note(_ event: String) {
+        addEvent(event)
+    }
+
+    /// The user chose Stop and Save: never discard this recording for being short.
+    func markSavedByUser() {
+        mutateInfo { $0.savedByUser = true }
+        addEvent("stopped and saved by the user")
+    }
+
     /// Stops capturing and closes both tracks, then calls `completion` on the main thread
     /// with the directory holding the raw recording.
     func stop(completion: @escaping (URL) -> Void) {
@@ -245,6 +267,9 @@ final class RecordingSession {
 
     private func desiredMicDevice() -> AudioObjectID? {
         guard micWanted else { return nil }
+        // A recording you started by hand uses the default microphone when no call app has one.
+        // An automatic recording never holds a microphone on its own: no call app, no microphone.
+        guard !calls.isEmpty else { return manual ? CA.defaultInputDevice() : nil }
         // Prefer the device the call app records from; the trigger app first.
         let trigger = triggerBundleID
         let ordered = calls.filter { $0.preferredBundleID == trigger } + calls.filter { $0.preferredBundleID != trigger }
@@ -253,7 +278,8 @@ final class RecordingSession {
                 if let usable = CA.usableInputDevice(device) { return usable }
             }
         }
-        return CA.defaultInputDevice()
+        // The call app records through a device we cannot see (e.g. its private voice-processing device).
+        return CA.fallbackInputDevice()
     }
 
     private func reconcileMic() {
@@ -261,8 +287,12 @@ final class RecordingSession {
         let desired = desiredMicDevice()
         let current = mic?.deviceID
         let stalled = (mic?.secondsSinceLastCallback ?? 0) > 3
+        // A device that changes its sample rate mid-capture would be resampled with the wrong rate.
+        let rateChanged = mic.map { capture in
+            CA.inputSampleRate(capture.deviceID).map { $0 != capture.sampleRate } ?? false
+        } ?? false
 
-        if desired == current && !stalled { return }
+        if desired == current && !stalled && !rateChanged { return }
         guard let desired else {
             if mic != nil { addEvent("microphone capture paused") }
             stopMic()
@@ -270,7 +300,9 @@ final class RecordingSession {
         }
         // Switch devices immediately; retry the same device (failed or stalled) at most every 3 s.
         if desired == current || mic == nil, Date().timeIntervalSince(lastMicAttempt) < 3 { return }
-        if stalled { addEvent("microphone capture stalled, restarting") }
+        if desired == current {
+            addEvent(stalled ? "microphone capture stalled, restarting" : "microphone sample rate changed, restarting")
+        }
 
         stopMic()
         lastMicAttempt = Date()
@@ -326,23 +358,32 @@ final class RecordingSession {
         let reason: String
 
         if rebuild {
-            guard sinceLastAttempt >= 1 else { return }
+            if sinceLastAttempt < 1 {
+                // Output devices often change twice in a row: retry instead of dropping the request.
+                systemQueue.asyncAfter(deadline: .now() + (1 - sinceLastAttempt)) { [weak self] in
+                    self?.scheduleSystem(rebuild: true)
+                }
+                return
+            }
             reason = system == nil ? "started" : "restarted after an output device change"
         } else if let system {
             if system.secondsSinceLastCallback > 10 {
                 guard sinceLastAttempt >= 30 else { return }
                 reason = "restarted: no audio buffers for \(Int(system.secondsSinceLastCallback)) s"
+            } else if let rate = CA.inputSampleRate(system.deviceID), rate != system.sampleRate {
+                guard sinceLastAttempt >= 1 else { return }
+                reason = "restarted: sample rate changed to \(Int(rate)) Hz"
             } else {
-                // Safety net: buffers keep coming but contain pure digital silence although
-                // another app is playing audio. Recreate the tap, backing off while it stays silent
-                // (the other side of a call may simply be quiet).
+                // Safety net: buffers keep coming but contain pure digital silence although another
+                // app has audio output running. Recreate the tap, backing off while it stays silent:
+                // an open output stream does not mean sound (the other side of a call may be quiet).
                 let silent = system.secondsSinceSound
                 if system.heardSound(within: 2) { silenceRestartDelay = 20 }
                 guard silent > 8, sinceLastAttempt >= silenceRestartDelay else { return }
                 let playing = appsPlayingAudio()
                 guard !playing.isEmpty else { return }
                 silenceRestartDelay = min(silenceRestartDelay * 2, 300)
-                reason = "restarted: silent for \(Int(silent)) s while \(playing.joined(separator: ", ")) \(playing.count == 1 ? "is" : "are") playing"
+                reason = "restarted: silent for \(Int(silent)) s while \(playing.joined(separator: ", ")) \(playing.count == 1 ? "has" : "have") audio output open"
             }
         } else {
             guard sinceLastAttempt >= 5 else { return }
@@ -373,7 +414,7 @@ final class RecordingSession {
         }
     }
 
-    /// Names of other apps whose audio output is running right now.
+    /// Names of other apps whose audio output is running right now (not necessarily making sound).
     private func appsPlayingAudio() -> [String] {
         let ownPID = getpid()
         var names: [String] = []

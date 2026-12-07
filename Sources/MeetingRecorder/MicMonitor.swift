@@ -20,11 +20,19 @@ struct MicUser: Equatable {
     var preferredBundleID: String { appBundleID ?? bundleID }
 }
 
-/// Watches which apps use the microphone. Polls once a second and also reacts to the
-/// audio server's process list changing. Our own process is never reported.
+/// What the audio server reports at one moment.
+struct AudioActivity {
+    /// Processes recording from an input device.
+    var micUsers: [MicUser] = []
+    /// Bundle IDs of the apps (as in `MicUser.preferredBundleID`) whose audio output is running.
+    var playingApps: Set<String> = []
+}
+
+/// Watches which apps use the microphone (and which play audio). Polls once a second and also
+/// reacts to the audio server's process list changing. Our own process is never reported.
 final class MicMonitor {
-    var onUpdate: (([MicUser]) -> Void)?
-    private(set) var current: [MicUser] = []
+    var onUpdate: ((AudioActivity) -> Void)?
+    private(set) var current = AudioActivity()
 
     private var timer: Timer?
     private var listener: AudioObjectPropertyListenerBlock?
@@ -55,35 +63,41 @@ final class MicMonitor {
         scanning = true
         let config = ConfigStore.shared.config
         queue.async {
-            let users = Self.scan(config: config)
+            let activity = Self.scan(config: config)
             DispatchQueue.main.async {
                 self.scanning = false
-                self.current = users
-                self.onUpdate?(users)
+                self.current = activity
+                self.onUpdate?(activity)
             }
         }
     }
 
-    static func scan(config: AppConfig) -> [MicUser] {
+    static func scan(config: AppConfig) -> AudioActivity {
         let ownPID = getpid()
-        var users: [MicUser] = []
+        var activity = AudioActivity()
         for object in CA.processObjects() {
             let runningInput = (try? CA.read(object, kAudioProcessPropertyIsRunningInput, initial: UInt32(0))) ?? 0
-            guard runningInput != 0 else { continue }
+            let runningOutput = (try? CA.read(object, kAudioProcessPropertyIsRunningOutput, initial: UInt32(0))) ?? 0
+            guard runningInput != 0 || runningOutput != 0 else { continue }
             let pid = (try? CA.read(object, kAudioProcessPropertyPID, initial: pid_t(0))) ?? 0
             guard pid != ownPID else { continue }
             let bundleID = CA.readString(object, kAudioProcessPropertyBundleID) ?? ""
+            let app = AppResolver.owningApp(pid: pid, bundleID: bundleID)
+            if runningOutput != 0 {
+                activity.playingApps.insert(app.bundleID ?? bundleID)
+            }
+            guard runningInput != 0 else { continue }
             let devices = (try? CA.readArray(object, kAudioProcessPropertyDevices,
                                              scope: kAudioObjectPropertyScopeInput,
                                              placeholder: CA.unknown)) ?? []
-            let app = AppResolver.owningApp(pid: pid, bundleID: bundleID)
             let (isCall, reason) = classify(bundleID: bundleID, app: app, config: config)
-            users.append(MicUser(processObject: object, pid: pid, bundleID: bundleID,
-                                 appBundleID: app.bundleID, appName: app.name,
-                                 inputDevices: devices, isCall: isCall, reason: reason))
+            activity.micUsers.append(MicUser(processObject: object, pid: pid, bundleID: bundleID,
+                                             appBundleID: app.bundleID, appName: app.name,
+                                             inputDevices: devices, isCall: isCall, reason: reason))
         }
         // Calls first, so the first element is the most relevant trigger.
-        return users.sorted { ($0.isCall ? 0 : 1, $0.pid) < ($1.isCall ? 0 : 1, $1.pid) }
+        activity.micUsers.sort { ($0.isCall ? 0 : 1, $0.pid) < ($1.isCall ? 0 : 1, $1.pid) }
+        return activity
     }
 
     static func classify(bundleID: String, app: OwningApp, config: AppConfig) -> (Bool, String) {
