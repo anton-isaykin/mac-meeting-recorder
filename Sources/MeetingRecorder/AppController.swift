@@ -1,0 +1,341 @@
+import AppKit
+import ServiceManagement
+
+/// Menu bar UI and app wiring.
+final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var statusItem: NSStatusItem!
+    private let menu = NSMenu()
+    private var statusLine: NSMenuItem?
+
+    private let recorder = CallRecorder()
+    private let monitor = MicMonitor()
+    private let watchdog = MainThreadWatchdog()
+    private var commands: CommandChannel?
+    private var tickTimer: Timer?
+    private var tickCount = 0
+    private var signalSources: [DispatchSourceSignal] = []
+    private var micUsers: [MicUser] = []
+    /// Permission states are refreshed in the background: the system-audio check is an IPC call.
+    private var micPermission = PermissionState.unknown
+    private var systemAudioPermission = PermissionState.unknown
+    private let permissionQueue = DispatchQueue(label: "dev.local.MeetingRecorder.permissions", qos: .utility)
+
+    // MARK: Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Log.info("MeetingRecorder \(AppInfo.version) started (pid \(getpid()), via launchd: \(LaunchAgent.isLaunchedByLaunchd))")
+        ConfigStore.shared.load()
+
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        menu.delegate = self
+        menu.autoenablesItems = false
+        statusItem.menu = menu
+
+        Notifier.shared.setup()
+        Permissions.requestMissing()
+        AudioEvents.shared.start()
+
+        recorder.onChange = { [weak self] in self?.refresh() }
+        recorder.recoverLeftovers()
+        monitor.onUpdate = { [weak self] users in
+            self?.micUsers = users
+            self?.recorder.handle(users)
+        }
+        monitor.start()
+
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            self?.recorder.handleSleep()
+        }
+        installSignalHandlers()
+        watchdog.start()
+        commands = CommandChannel { [weak self] command in self?.perform(command) }
+
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(timer, forMode: .common)
+        tickTimer = timer
+        refresh()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        recorder.shutdown()
+        Log.info("MeetingRecorder quit")
+        Log.flush()
+    }
+
+    private func installSignalHandlers() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in
+                Log.info("Received signal \(sig); shutting down")
+                self?.recorder.shutdown()
+                Log.flush()
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    private func perform(_ command: String) {
+        switch command {
+        case "start": recorder.startManual()
+        case "stop": recorder.stop()
+        case "discard": recorder.discard()
+        case "pause": recorder.pause(until: Date().addingTimeInterval(3600))
+        case "resume": recorder.resume()
+        default: Log.warn("Unknown command: \(command)")
+        }
+    }
+
+    private func tick() {
+        tickCount += 1
+        if tickCount % 5 == 1 {
+            ConfigStore.shared.reloadIfChanged()
+            refreshPermissions()
+        }
+        refresh()
+    }
+
+    private func refreshPermissions() {
+        permissionQueue.async {
+            let mic = Permissions.microphone
+            let systemAudio = Permissions.systemAudio
+            DispatchQueue.main.async {
+                self.micPermission = mic
+                self.systemAudioPermission = systemAudio
+            }
+        }
+    }
+
+    // MARK: Status item
+
+    private func refresh() {
+        guard let button = statusItem?.button else { return }
+        let (symbol, color) = iconState()
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "MeetingRecorder") {
+            if let color {
+                let configured = image.withSymbolConfiguration(.init(paletteColors: [color])) ?? image
+                configured.isTemplate = false
+                button.image = configured
+            } else {
+                image.isTemplate = true
+                button.image = image
+            }
+        }
+        let status = statusText()
+        button.toolTip = "MeetingRecorder — \(status)"
+        statusLine?.title = status
+    }
+
+    private func iconState() -> (String, NSColor?) {
+        if recorder.session != nil {
+            return recorder.micReleasedAt == nil ? ("record.circle.fill", .systemRed) : ("record.circle", .systemOrange)
+        }
+        if !problems().isEmpty { return ("exclamationmark.triangle", nil) }
+        if recorder.pausedUntil != nil { return ("mic.slash", nil) }
+        return ("mic", nil)
+    }
+
+    private func statusText() -> String {
+        if let session = recorder.session {
+            let elapsed = Format.duration(Date().timeIntervalSince(session.startedAt))
+            if let released = recorder.micReleasedAt {
+                let left = max(0, ConfigStore.shared.config.micReleaseGraceSeconds - Date().timeIntervalSince(released))
+                return "Call ended? Saving in \(Int(left)) s unless the mic comes back"
+            }
+            return "Recording \(session.displayName) — \(elapsed)"
+        }
+        if let until = recorder.pausedUntil {
+            return "Auto-recording paused until \(Format.time(until))"
+        }
+        return "Waiting for a call"
+    }
+
+    private func problems() -> [String] {
+        var result: [String] = []
+        if micPermission == .denied { result.append("Microphone access is off") }
+        if systemAudioPermission == .denied { result.append("System audio recording is off") }
+        if let error = ConfigStore.shared.loadError { result.append(error) }
+        if let error = recorder.lastError { result.append(error) }
+        return result
+    }
+
+    // MARK: Menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        ConfigStore.shared.reloadIfChanged()
+        menu.removeAllItems()
+
+        let status = info(statusText())
+        menu.addItem(status)
+        statusLine = status
+
+        if let session = recorder.session {
+            menu.addItem(info("Microphone: \(session.micDeviceName ?? "not recording")"))
+            menu.addItem(info("System audio: \(session.isCapturingSystemAudio ? "recording" : "not recording")"))
+        }
+        if recorder.savingCount > 0 {
+            menu.addItem(info("Saving \(recorder.savingCount) recording\(recorder.savingCount == 1 ? "" : "s")…"))
+        }
+        for problem in problems() {
+            menu.addItem(info("⚠︎ \(problem)"))
+        }
+        if recorder.lastError != nil {
+            menu.addItem(action("Clear Error", #selector(clearError)))
+        }
+
+        menu.addItem(.separator())
+        if let session = recorder.session {
+            menu.addItem(action("Stop and Save Recording", #selector(stopRecording)))
+            menu.addItem(action("Discard Recording", #selector(discardRecording)))
+            if !session.manual, session.triggerBundleID != nil {
+                menu.addItem(action("Discard and Always Ignore \(session.displayName)", #selector(ignoreCurrentApp)))
+            }
+        } else {
+            menu.addItem(action("Start Recording Now", #selector(startRecording)))
+        }
+        if recorder.pausedUntil != nil {
+            menu.addItem(action("Resume Auto-Recording", #selector(resumeAutoRecording)))
+        } else {
+            let pause = NSMenuItem(title: "Pause Auto-Recording", action: nil, keyEquivalent: "")
+            let submenu = NSMenu()
+            submenu.addItem(action("For 1 Hour", #selector(pauseAutoRecording(_:)), tag: 60))
+            submenu.addItem(action("For 3 Hours", #selector(pauseAutoRecording(_:)), tag: 180))
+            submenu.addItem(action("Until Tomorrow Morning", #selector(pauseAutoRecording(_:)), tag: -1))
+            pause.submenu = submenu
+            menu.addItem(pause)
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(action("Open Recordings Folder", #selector(openRecordingsFolder)))
+        if recorder.lastSavedURL != nil {
+            menu.addItem(action("Show Last Recording in Finder", #selector(revealLastRecording)))
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(micActivityItem())
+        menu.addItem(permissionsItem())
+        menu.addItem(settingsItem())
+
+        menu.addItem(.separator())
+        menu.addItem(action("Quit MeetingRecorder", #selector(quit), key: "q"))
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        statusLine = nil
+    }
+
+    private func micActivityItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Microphone Activity", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        if micUsers.isEmpty {
+            submenu.addItem(info("No app is using the microphone"))
+        }
+        for user in micUsers {
+            let verdict = user.isCall ? "counts as a call" : "ignored (\(user.reason))"
+            submenu.addItem(info("\(user.appName) — \(verdict)"))
+        }
+        item.submenu = submenu
+        return item
+    }
+
+    private func permissionsItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Permissions", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        submenu.addItem(action("Microphone: \(micPermission.label)…", #selector(openMicrophoneSettings)))
+        submenu.addItem(action("System Audio Recording: \(systemAudioPermission.label)…", #selector(openSystemAudioSettings)))
+        let agent = LaunchAgent.isLaunchedByLaunchd ? LaunchAgent.statusDescription : "\(LaunchAgent.statusDescription) (this copy runs without it)"
+        submenu.addItem(action("Start at Login: \(agent)…", #selector(openLoginItems)))
+        item.submenu = submenu
+        return item
+    }
+
+    private func settingsItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        submenu.addItem(action("Edit Settings File…", #selector(editSettings)))
+        submenu.addItem(action("Show Logs in Finder", #selector(showLogs)))
+        submenu.addItem(info("MeetingRecorder \(AppInfo.version)"))
+        item.submenu = submenu
+        return item
+    }
+
+    private func info(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    private func action(_ title: String, _ selector: Selector, key: String = "", tag: Int = 0) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
+        item.target = self
+        item.tag = tag
+        return item
+    }
+
+    // MARK: Actions
+
+    @objc private func startRecording() { recorder.startManual() }
+    @objc private func stopRecording() { recorder.stop() }
+    @objc private func discardRecording() { recorder.discard() }
+    @objc private func resumeAutoRecording() { recorder.resume() }
+    @objc private func clearError() { recorder.clearError() }
+
+    @objc private func ignoreCurrentApp() {
+        guard let bundleID = recorder.session?.triggerBundleID else { return }
+        ConfigStore.shared.update { config in
+            if !config.ignoredBundleIDs.contains(bundleID) { config.ignoredBundleIDs.append(bundleID) }
+        }
+        Log.info("Added \(bundleID) to the ignore list")
+        recorder.discard()
+    }
+
+    @objc private func pauseAutoRecording(_ sender: NSMenuItem) {
+        let until: Date
+        if sender.tag > 0 {
+            until = Date().addingTimeInterval(TimeInterval(sender.tag * 60))
+        } else {
+            let calendar = Calendar.current
+            var morning = calendar.date(bySettingHour: 6, minute: 0, second: 0, of: Date()) ?? Date()
+            if morning <= Date() { morning = calendar.date(byAdding: .day, value: 1, to: morning) ?? morning }
+            until = morning
+        }
+        recorder.pause(until: until)
+    }
+
+    @objc private func openRecordingsFolder() {
+        let url = ConfigStore.shared.config.recordingsURL
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func revealLastRecording() {
+        guard let url = recorder.lastSavedURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc private func openMicrophoneSettings() {
+        if micPermission == .notDetermined { Permissions.requestMicrophone() } else { Permissions.openMicrophoneSettings() }
+    }
+
+    @objc private func openSystemAudioSettings() {
+        if systemAudioPermission == .notDetermined { Permissions.requestSystemAudio() } else { Permissions.openSystemAudioSettings() }
+    }
+
+    @objc private func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
+
+    @objc private func editSettings() {
+        if !NSWorkspace.shared.open(Paths.configFile) {
+            NSWorkspace.shared.activateFileViewerSelecting([Paths.configFile])
+        }
+    }
+
+    @objc private func showLogs() { NSWorkspace.shared.activateFileViewerSelecting([Paths.logFile]) }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+}
