@@ -26,10 +26,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.info("MeetingRecorder \(AppInfo.version) started (pid \(getpid()), via launchd: \(LaunchAgent.isLaunchedByLaunchd))")
         ConfigStore.shared.load()
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        menu.delegate = self
-        menu.autoenablesItems = false
-        statusItem.menu = menu
+        createStatusItem()
 
         Notifier.shared.setup()
         Permissions.requestMissing()
@@ -38,6 +35,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recorder.onChange = { [weak self] in self?.refresh() }
         recorder.recoverLeftovers()
         monitor.onUpdate = { [weak self] users in
+            self?.logMicUsersIfChanged(users)
             self?.micUsers = users
             self?.recorder.handle(users)
         }
@@ -55,6 +53,48 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(timer, forMode: .common)
         tickTimer = timer
         refresh()
+    }
+
+    /// New status items are inserted at the left end of the menu bar; on a MacBook with many
+    /// items that spot is hidden behind the notch. Unless the user has moved the icon already,
+    /// place it at the right, next to the system items (the position is points from the right edge).
+    private func createStatusItem() {
+        let autosaveName = "MeetingRecorder"
+        let positionKey = "NSStatusItem Preferred Position \(autosaveName)"
+        if UserDefaults.standard.object(forKey: positionKey) == nil {
+            UserDefaults.standard.set(300, forKey: positionKey)
+        }
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.autosaveName = autosaveName
+        statusItem.isVisible = true
+        menu.delegate = self
+        menu.autoenablesItems = false
+        statusItem.menu = menu
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.logStatusItemPlacement() }
+    }
+
+    private func logStatusItemPlacement() {
+        guard let window = statusItem.button?.window else {
+            Log.warn("Menu bar icon has no window")
+            return
+        }
+        let visible = window.occlusionState.contains(.visible)
+        let screenWidth = window.screen?.frame.width ?? 0
+        Log.info(String(format: "Menu bar icon at x=%.0f of %.0f, %@", window.frame.minX, screenWidth,
+                        visible ? "visible" : "HIDDEN (menu bar is full or the item is behind the notch; ⌘-drag icons to make room)"))
+    }
+
+    private var lastMicUsersDescription = ""
+
+    private func logMicUsersIfChanged(_ users: [MicUser]) {
+        let description = users.isEmpty ? "none" : users.map { user in
+            "\(user.appName) [\(user.bundleID.isEmpty ? "pid \(user.pid)" : user.bundleID)] " +
+                (user.isCall ? "→ call" : "→ ignored (\(user.reason))")
+        }.joined(separator: ", ")
+        guard description != lastMicUsersDescription else { return }
+        lastMicUsersDescription = description
+        Log.info("Microphone users: \(description)")
     }
 
     func applicationWillTerminate(_ notification: Notification) {

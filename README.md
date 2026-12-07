@@ -48,7 +48,9 @@ System Settings › General › Login Items, the app will not start at login.
   second. While the call app does not hold the microphone, MeetingRecorder does not hold it either.
 - **System audio channel.** A Core Audio process tap of everything the Mac plays, except
   MeetingRecorder itself. It does not change your output device and does not force
-  Bluetooth headsets into call mode.
+  Bluetooth headsets into call mode. If the tap delivers pure digital silence for more than
+  20 seconds while another app is playing audio, the tap is recreated (then after 40 s, 80 s…
+  up to 5 minutes while the silence lasts). Each restart is listed in the recording's `events`.
 - **End of a call.** When the call app releases the microphone, the app waits 60 seconds
   (some apps release the mic for a moment). If the mic comes back, the same recording goes
   on. Otherwise the file is saved and trimmed to 5 seconds after the mic was released.
@@ -173,6 +175,12 @@ The app is not notarized; that is fine for a build made on this Mac.
   `make diagnose` during the call, to see how the call app is classified. Check **Permissions**.
 - **The right channel is silent:** System Audio Recording permission is missing. Fix it in System
   Settings › Privacy & Security › Screen & System Audio Recording › System Audio Recording Only.
+  If permission is fine, look for `system audio capture restarted` in the log.
+- **The menu bar icon is missing:** with many menu bar icons, macOS hides the ones that do not fit
+  beside the notch. On first launch the icon is placed near the right end. ⌘-drag it to move it;
+  the position is remembered. The log line `Menu bar icon at x=… visible|HIDDEN` shows where it is.
+- **Who holds the microphone:** every change is logged as `Microphone users: App [bundle id] → call`
+  or `→ ignored (reason)`.
 - **The app is not running:** run `make status`. Opening `~/Applications/MeetingRecorder.app`
   re-registers and starts the agent.
 - **Logs:** `~/Library/Logs/MeetingRecorder/MeetingRecorder.log`, or Console.app with subsystem

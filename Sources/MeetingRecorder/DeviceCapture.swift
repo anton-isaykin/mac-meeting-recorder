@@ -31,6 +31,7 @@ final class DeviceCapture {
     private let lock = NSLock()
     private var startedUptime: UInt64 = 0
     private var lastCallbackUptime: UInt64 = 0
+    private var lastSoundUptime: UInt64 = 0
     private var callbackCount = 0
     private var peak: Float = 0
 
@@ -91,6 +92,25 @@ final class DeviceCapture {
         return now > reference ? Double(now - reference) / 1e9 : 0
     }
 
+    /// Seconds since the last buffer that was not pure digital silence (or since start).
+    var secondsSinceSound: Double {
+        lock.lock()
+        let reference = max(lastSoundUptime, startedUptime)
+        lock.unlock()
+        let now = DispatchTime.now().uptimeNanoseconds
+        return now > reference ? Double(now - reference) / 1e9 : 0
+    }
+
+    /// True if a buffer with actual sound arrived within the last `seconds`.
+    func heardSound(within seconds: Double) -> Bool {
+        lock.lock()
+        let last = lastSoundUptime
+        lock.unlock()
+        guard last > 0 else { return false }
+        let now = DispatchTime.now().uptimeNanoseconds
+        return now <= last || Double(now - last) / 1e9 < seconds
+    }
+
     var summary: String {
         lock.lock()
         defer { lock.unlock() }
@@ -130,6 +150,7 @@ final class DeviceCapture {
 
         lock.lock()
         lastCallbackUptime = DispatchTime.now().uptimeNanoseconds
+        if localPeak > 0 { lastSoundUptime = lastCallbackUptime }
         callbackCount += 1
         peak = max(peak, localPeak)
         lock.unlock()

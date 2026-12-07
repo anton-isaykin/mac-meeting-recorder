@@ -93,6 +93,7 @@ final class RecordingSession {
     private var system: DeviceCapture?
     private var tap: SystemAudioTap?
     private var lastSystemAttempt = Date.distantPast
+    private var silenceRestartDelay: TimeInterval = 20
 
     private let saveQueue = DispatchQueue(label: "dev.local.MeetingRecorder.session.save", qos: .utility)
     private var observers: [NSObjectProtocol] = []  // main thread
@@ -321,11 +322,32 @@ final class RecordingSession {
 
     private func reconcileSystem(rebuild: Bool) {
         guard !isStopped else { return }
-        // A tap may deliver nothing while the Mac is silent; only rebuild after a long gap.
-        let stalled = (system?.secondsSinceLastCallback ?? 0) > 10
-        if system != nil && !stalled && !rebuild { return }
-        let minInterval: TimeInterval = rebuild ? 1 : (system == nil ? 5 : 30)
-        guard Date().timeIntervalSince(lastSystemAttempt) >= minInterval else { return }
+        let sinceLastAttempt = Date().timeIntervalSince(lastSystemAttempt)
+        let reason: String
+
+        if rebuild {
+            guard sinceLastAttempt >= 1 else { return }
+            reason = system == nil ? "started" : "restarted after an output device change"
+        } else if let system {
+            if system.secondsSinceLastCallback > 10 {
+                guard sinceLastAttempt >= 30 else { return }
+                reason = "restarted: no audio buffers for \(Int(system.secondsSinceLastCallback)) s"
+            } else {
+                // Safety net: buffers keep coming but contain pure digital silence although
+                // another app is playing audio. Recreate the tap, backing off while it stays silent
+                // (the other side of a call may simply be quiet).
+                let silent = system.secondsSinceSound
+                if system.heardSound(within: 2) { silenceRestartDelay = 20 }
+                guard silent > 8, sinceLastAttempt >= silenceRestartDelay else { return }
+                let playing = appsPlayingAudio()
+                guard !playing.isEmpty else { return }
+                silenceRestartDelay = min(silenceRestartDelay * 2, 300)
+                reason = "restarted: silent for \(Int(silent)) s while \(playing.joined(separator: ", ")) \(playing.count == 1 ? "is" : "are") playing"
+            }
+        } else {
+            guard sinceLastAttempt >= 5 else { return }
+            reason = "started"
+        }
         lastSystemAttempt = Date()
 
         stopSystem()
@@ -344,11 +366,27 @@ final class RecordingSession {
             tap = newTap
             system = capture
             locked { _systemActive = true }
-            addEvent(stalled ? "system audio capture restarted" : "system audio capture started (\(Int(capture.sampleRate)) Hz)")
+            addEvent("system audio capture \(reason) (\(Int(capture.sampleRate)) Hz)")
         } catch {
             newTap.destroy()
             Log.error("Could not capture system audio: \(error)")
         }
+    }
+
+    /// Names of other apps whose audio output is running right now.
+    private func appsPlayingAudio() -> [String] {
+        let ownPID = getpid()
+        var names: [String] = []
+        for object in CA.processObjects() {
+            let output = (try? CA.read(object, kAudioProcessPropertyIsRunningOutput, initial: UInt32(0))) ?? 0
+            guard output != 0 else { continue }
+            let pid = (try? CA.read(object, kAudioProcessPropertyPID, initial: pid_t(0))) ?? 0
+            guard pid != ownPID else { continue }
+            let bundleID = CA.readString(object, kAudioProcessPropertyBundleID) ?? ""
+            let name = AppResolver.owningApp(pid: pid, bundleID: bundleID).name
+            if !names.contains(name) { names.append(name) }
+        }
+        return names
     }
 
     private func stopSystem() {

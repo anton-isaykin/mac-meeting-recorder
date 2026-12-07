@@ -167,6 +167,8 @@ enum AppResolver {
         if let bundleID, let override = nameOverrides[bundleID] { return override }
         if let localizedName, !localizedName.isEmpty { return localizedName }
         if let bundleID, let last = bundleID.split(separator: ".").last { return String(last) }
+        var buffer = [CChar](repeating: 0, count: 256)
+        if proc_name(pid, &buffer, UInt32(buffer.count)) > 0 { return "\(String(cString: buffer)) (pid \(pid))" }
         return "pid \(pid)"
     }
 }
