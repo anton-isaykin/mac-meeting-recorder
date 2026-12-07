@@ -1,0 +1,18 @@
+{
+  "name": "meeting-recorder-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply meeting-recorder --local && wrangler dev",
+    "migrate": "wrangler d1 migrations apply meeting-recorder --local",
+    "types": "wrangler types",
+    "typecheck": "wrangler types && tsc --noEmit",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "deploy": "echo 'Deploying is disabled: this worker runs locally only (npm run dev).' && exit 1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.171.1"
+  }
+}

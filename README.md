@@ -5,9 +5,21 @@ A small macOS menu bar app that records every call automatically.
 As soon as any app starts using the microphone (Zoom, Slack huddles, Telegram, Google Meet in
 a browser, FaceTime, …), MeetingRecorder records two channels — your microphone and the
 system audio (everyone else) — until the call app lets go of the microphone. Each call
-becomes one stereo `.m4a` file plus a `.json` file with details, ready for transcription.
+becomes one stereo `.m4a` file plus a `.json` file with details.
 
-Everything stays on this Mac. Nothing is uploaded anywhere.
+Next to the app lives a Cloudflare Worker (`worker/`, for now run locally only). Right after a
+recording is saved, the app sends it to the worker, which transcribes it with ElevenLabs
+(separating the speakers) and prints the dialogue in its console. Recordings themselves stay on
+this Mac; while the worker is not running, nothing leaves it (recordings wait in a queue).
+
+## Repository layout
+
+| Folder | What |
+|---|---|
+| `macos/` | the menu bar app (Swift package, `Makefile`, `Resources/`) |
+| `worker/` | the transcription worker (TypeScript, Cloudflare Workers, run with `wrangler dev`) |
+
+The `Makefile` in the root runs the app targets in `macos/` and the worker targets.
 
 > Recording people without their consent is illegal in some places. Check the rules that apply to your calls.
 
@@ -87,29 +99,53 @@ System Settings › General › Login Items, the app will not start at login.
 - `.json`: app, all apps that used the mic, start and end time, duration, microphone
   devices, and a timeline of events (device switches, mic released, and so on).
 
-### Transcribing with ElevenLabs
-
-The stereo layout works for both ElevenLabs Speech-to-Text modes:
-
-- **1:1 calls:** send the file with `use_multi_channel=true` (and `diarize=false`). Each channel is
-  transcribed separately: channel 0 is you, channel 1 is the other person. Note: each channel
-  is billed for the full duration, so this costs 2×.
-- **Group calls:** send the same file without multichannel and with `diarize=true`. ElevenLabs
-  mixes it down and separates all speakers itself (1× cost). Multichannel mode cannot do this,
-  because it treats the whole right channel as a single speaker.
-
-```bash
-curl -s https://api.elevenlabs.io/v1/speech-to-text \
-  -H "xi-api-key: $ELEVENLABS_API_KEY" \
-  -F model_id=scribe_v1 \
-  -F diarize=true \
-  -F file=@"$HOME/CallRecordings/2026-12/2026-12-07 14-30 Zoom.m4a"
-```
-
 To split the channels yourself: `ffmpeg -i call.m4a -map_channel 0.0.0 me.wav -map_channel 0.0.1 them.wav`.
 
-**Echo:** if you use laptop speakers instead of headphones, your microphone also picks up the
-other participants. The left channel then contains their voices too, so prefer the diarize mode for such calls.
+## Transcription
+
+```bash
+cp worker/.dev.vars.example worker/.dev.vars   # once; put the ElevenLabs API key into it
+make worker                                    # runs the worker on http://127.0.0.1:8787
+```
+
+Keep that terminal open: every transcribed call is printed there. The flow:
+
+1. A recording is saved. The app queues it in `~/Library/Application Support/MeetingRecorder/uploads/`
+   and sends it to the worker: first the `.m4a`, then the `.json` details plus the loudness of
+   both channels per 100 ms.
+2. The worker stores the audio (local R2), sends it to ElevenLabs Speech-to-Text (`scribe_v3`,
+   `diarize=true`, works for 1:1 and group calls alike) and gets every word with a speaker label.
+3. Each voice is linked to a **person** with a stable id in a local database (D1):
+   - **you** are the voice that is loud on the microphone channel and absent from system audio
+     (call apps never play your own voice back). Laptop speakers are fine: the echo of a remote
+     voice in your microphone stays much quieter than the same voice in system audio;
+   - a voice whose name was heard in the call ("Hi Maria", via ElevenLabs `infer_speaker_names`)
+     goes to the one person known by that name or by an earlier alias;
+   - any other voice becomes a new person ("Person 7"), to be renamed or merged.
+4. The dialogue is printed in the worker's console, with the people's names and ids.
+
+Rename and merge people from the terminal (the console output shows ready-made commands):
+
+```bash
+curl -s localhost:8787/people                                          # everyone, with ids
+curl -s -X PATCH localhost:8787/people/7 -d '{"name":"Maria Ivanova"}'   # rename
+curl -s -X POST localhost:8787/people/9/merge -d '{"into":7}'            # #9 is the same person as #7
+curl -s -X PUT localhost:8787/recordings/<id>/speakers/speaker_2 -d '{"name":"Boris"}'  # fix one voice
+curl -s localhost:8787/recordings/<id>                                 # print a dialogue again
+```
+
+Names you set are kept as aliases of what was heard, so the next call that mentions "Maria" finds
+Maria Ivanova. All endpoints: [`worker/README.md`](worker/README.md).
+
+- **The worker is not running:** recordings wait in the queue; the app checks every minute and
+  sends them once the worker answers. The menu shows "Transcription: N waiting for the server".
+- **Older recordings:** `make transcribe FILE="$HOME/CallRecordings/2026-12/2026-12-07 14-30 Zoom.m4a"`
+  sends one now and prints its dialogue.
+- **Speaker library:** ElevenLabs can also match voices against speakers registered in the
+  workspace's speaker library (`STT_SPEAKER_IDENTIFICATION=library` in `worker/wrangler.jsonc`).
+  Its public API has no way to register speakers, so that is done on the ElevenLabs website, if
+  your plan offers it. It cannot be combined with guessing names from the conversation.
+- **Not deployed:** the worker runs only on this Mac with `wrangler dev`; `npm run deploy` is disabled.
 
 ## Menu
 
@@ -124,8 +160,8 @@ The icon is a small cassette:
 If you cannot see it, see [Troubleshooting](#troubleshooting).
 
 From the menu you can stop and save, discard, discard and always ignore the current app,
-start a recording by hand, pause auto-recording (1 h, 3 h, until tomorrow 06:00), open the
-recordings folder, see which apps use the microphone and why they do or do not count, check
+start a recording by hand, pause auto-recording (1 h, 3 h, until tomorrow 06:00), see how many
+recordings wait for transcription, open the recordings folder, see which apps use the microphone and why they do or do not count, check
 permissions, and open the settings file.
 
 ## Settings
@@ -145,6 +181,8 @@ Changes are picked up within a few seconds; missing keys fall back to defaults.
 | `aacBitRate` | `96000` | bit rate of the output file |
 | `notifications` | `true` | start / saved banners |
 | `minimumFreeDiskGB` | `2` | do not start below this free space |
+| `transcriptionServer` | `http://127.0.0.1:8787` | where recordings are sent for transcription; empty turns it off |
+| `transcriptionToken` | empty | sent as a bearer token, if the worker has `INGEST_TOKEN` set |
 
 To find an app's bundle ID: `osascript -e 'id of app "Zoom"'`, or look at
 **Microphone Activity** in the menu while the app uses the mic. You can also run `make diagnose`.
@@ -153,7 +191,7 @@ To find an app's bundle ID: `osascript -e 'id of app "Zoom"'`, or look at
 
 | Command | What it does |
 |---|---|
-| `make build` | compile and sign `build/MeetingRecorder.app` |
+| `make build` | compile and sign `macos/build/MeetingRecorder.app` |
 | `make install` | build, install to `~/Applications`, (re)start the login agent |
 | `make status` | login agent state and PID |
 | `make logs` | follow `~/Library/Logs/MeetingRecorder/MeetingRecorder.log` |
@@ -161,6 +199,9 @@ To find an app's bundle ID: `osascript -e 'id of app "Zoom"'`, or look at
 | `make record-start` / `make record-stop` | start / stop a recording from the terminal |
 | `make restart` | restart the agent |
 | `make uninstall` | remove the login agent and the app (recordings and settings stay) |
+| `make worker` | run the transcription worker locally (installs its dependencies first) |
+| `make worker-test` | unit tests and type check of the worker |
+| `make transcribe FILE=…` | send one recording to the worker now and print the dialogue |
 
 ## Signing
 
@@ -188,6 +229,9 @@ The app is not notarized; that is fine for a build made on this Mac.
   the position is remembered. The log line `Menu bar icon at x=… visible|HIDDEN` shows where it is.
 - **Who holds the microphone:** every change is logged as `Microphone users: App [bundle id] → call`
   or `→ ignored (reason)`.
+- **A recording was not transcribed:** look for `transcri` in the log. Recordings waiting for the
+  worker are in `~/Library/Application Support/MeetingRecorder/uploads/`; ones that failed 12 times
+  or could not be read are in its `failed/` folder with the reason (send them again with `make transcribe`).
 - **The app is not running:** run `make status`. Opening `~/Applications/MeetingRecorder.app`
   re-registers and starts the agent.
 - **Logs:** `~/Library/Logs/MeetingRecorder/MeetingRecorder.log`, or Console.app with subsystem

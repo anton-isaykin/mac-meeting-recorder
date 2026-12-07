@@ -250,6 +250,7 @@ final class CallRecorder {
         case let .saved(url, info, seconds):
             lastSavedURL = url
             Log.info("Saved \(url.path) (\(Format.duration(seconds)))")
+            Transcriber.shared.enqueue(audio: url, id: info.id)
             Notifier.shared.post(title: "Recording saved",
                                  body: "\(info.triggerApp ?? "Recording") · \(Format.duration(seconds))",
                                  fileURL: url)

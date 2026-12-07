@@ -7,6 +7,8 @@ enum Paths {
     static let logFile = logsDirectory.appendingPathComponent("MeetingRecorder.log")
     static let configFile = appSupport.appendingPathComponent("config.json")
     static let lockFile = appSupport.appendingPathComponent("instance.lock")
+    /// Recordings waiting to be sent to the transcription worker.
+    static let uploads = appSupport.appendingPathComponent("uploads", isDirectory: true)
 
     /// Raw tracks of recordings that are still running (or were interrupted by a crash).
     static func inProgress(root: URL) -> URL {

@@ -49,6 +49,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installSignalHandlers()
         watchdog.start()
         commands = CommandChannel { [weak self] command in self?.perform(command) }
+        Transcriber.shared.start()
 
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(timer, forMode: .common)
@@ -216,6 +217,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if recorder.savingCount > 0 {
             menu.addItem(info("Saving \(recorder.savingCount) recording\(recorder.savingCount == 1 ? "" : "s")…"))
+        }
+        let transcription = Transcriber.shared.status
+        if transcription.pending > 0 {
+            let count = "\(transcription.pending) recording\(transcription.pending == 1 ? "" : "s")"
+            menu.addItem(info(transcription.waitingForServer
+                ? "Transcription: \(count) waiting for the server"
+                : "Transcription: sending \(count)…"))
         }
         for problem in problems() {
             menu.addItem(info("⚠︎ \(problem)"))

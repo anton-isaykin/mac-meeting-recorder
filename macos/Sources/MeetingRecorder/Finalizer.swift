@@ -8,6 +8,8 @@ enum FinalizeOutcome {
 
 /// Metadata written next to every recording as `<name>.json`.
 struct RecordingMetadata: Codable {
+    /// The session id; the transcription worker knows the recording by it.
+    var id: String
     var file: String
     var app: String
     var apps: [String]
@@ -95,6 +97,7 @@ enum Finalizer {
         }
 
         let metadata = RecordingMetadata(
+            id: info.id,
             file: output.lastPathComponent,
             app: info.triggerApp ?? info.apps.first ?? (info.manual ? "Manual" : "Unknown"),
             apps: info.apps,

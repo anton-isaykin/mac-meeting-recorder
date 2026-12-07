@@ -28,6 +28,11 @@ struct AppConfig: Codable, Equatable {
     var notifications: Bool
     /// Do not start a recording when the disk has less free space than this.
     var minimumFreeDiskGB: Double
+    /// Base URL of the transcription worker (worker/ in the repository). Every saved recording is
+    /// sent there. Empty turns transcription off.
+    var transcriptionServer: String
+    /// Sent as "Authorization: Bearer <token>" when not empty (the worker's INGEST_TOKEN).
+    var transcriptionToken: String
 
     static let defaults = AppConfig(
         recordingsFolder: "~/CallRecordings",
@@ -66,11 +71,20 @@ struct AppConfig: Codable, Equatable {
         ],
         aacBitRate: 96_000,
         notifications: true,
-        minimumFreeDiskGB: 2
+        minimumFreeDiskGB: 2,
+        transcriptionServer: "http://127.0.0.1:8787",
+        transcriptionToken: ""
     )
 
     var recordingsURL: URL {
         URL(fileURLWithPath: (recordingsFolder as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    /// nil when transcription is off.
+    var transcriptionURL: URL? {
+        let trimmed = transcriptionServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed), url.scheme == "http" || url.scheme == "https" else { return nil }
+        return url
     }
 }
 
@@ -88,7 +102,9 @@ extension AppConfig {
             browserBundleIDs: try c.decodeIfPresent([String].self, forKey: .browserBundleIDs) ?? d.browserBundleIDs,
             aacBitRate: try c.decodeIfPresent(Int.self, forKey: .aacBitRate) ?? d.aacBitRate,
             notifications: try c.decodeIfPresent(Bool.self, forKey: .notifications) ?? d.notifications,
-            minimumFreeDiskGB: try c.decodeIfPresent(Double.self, forKey: .minimumFreeDiskGB) ?? d.minimumFreeDiskGB
+            minimumFreeDiskGB: try c.decodeIfPresent(Double.self, forKey: .minimumFreeDiskGB) ?? d.minimumFreeDiskGB,
+            transcriptionServer: try c.decodeIfPresent(String.self, forKey: .transcriptionServer) ?? d.transcriptionServer,
+            transcriptionToken: try c.decodeIfPresent(String.self, forKey: .transcriptionToken) ?? d.transcriptionToken
         )
     }
 }

@@ -1,11 +1,16 @@
 # MeetingRecorder — notes for Claude
 
-A personal, local-only macOS menu bar app (Swift, AppKit, Core Audio). It records every call:
-the microphone goes to the left channel, system audio to the right. See README.md for user-facing behavior.
+A personal macOS menu bar app (Swift, AppKit, Core Audio) that records every call (microphone on
+the left channel, system audio on the right), plus a Cloudflare Worker that transcribes the
+recordings with ElevenLabs. See README.md for user-facing behavior.
 
 ## Layout
 
-- `Package.swift`: SwiftPM executable target. No Xcode project; the Makefile assembles the `.app`.
+- `Makefile` (root): runs the app targets in `macos/` (`make build`, `make install`, …) and the
+  worker targets (`make worker`, `make worker-test`, `make transcribe FILE=…`).
+- `macos/`: the app. All paths below without a prefix are relative to it.
+- `worker/`: the transcription worker (see the Worker section).
+- `Package.swift`: SwiftPM executable target. No Xcode project; `macos/Makefile` assembles the `.app`.
 - `Resources/Info.plist`: bundle ID `dev.local.MeetingRecorder`, `LSUIElement`, usage strings
   (`NSMicrophoneUsageDescription`, `NSAudioCaptureUsageDescription`).
 - `Resources/MeetingRecorder.entitlements`: hardened runtime needs `com.apple.security.device.audio-input`.
@@ -37,7 +42,11 @@ the microphone goes to the left channel, system audio to the right. See README.m
     via dlopen), notifications.
   - `Support.swift`: disk space, flock single instance, main-thread watchdog, Core Audio device-change
     notifications, the distributed-notification command channel.
-  - `CLI.swift`: `--diagnose`, `--command`, agent registration.
+  - `Transcriber.swift`: after a recording is saved, a job file goes to Application Support/uploads; a
+    serial queue PUTs the `.m4a` to the worker, then POSTs the sidecar plus `ChannelLevels` (dBFS per
+    100 ms for both channels, decoded from the `.m4a`). Unreachable server: jobs wait, probed every
+    minute, logged once. Other failures: backoff, give up after 12 into `uploads/failed/`.
+  - `CLI.swift`: `--diagnose`, `--command`, `--transcribe <file>`, agent registration.
 
 ## Build, install, debug
 
@@ -48,6 +57,22 @@ the microphone goes to the left channel, system audio to the right. See README.m
   `~/Library/Application Support/MeetingRecorder/config.json`. Recordings: `~/CallRecordings`.
 - Running the binary from a terminal makes the terminal the "responsible" app for privacy prompts.
   Test real capture through the installed app: `make install`, then `make record-start` / `record-stop`.
+
+## Worker (`worker/`)
+
+- TypeScript on Cloudflare Workers, run **only locally** with `wrangler dev` (`make worker`, port 8787
+  on 127.0.0.1). Do not deploy it (`npm run deploy` is disabled on purpose) unless the user asks.
+- Bindings: D1 `DB` (people, recordings, voices, utterances; schema in `migrations/`, applied by
+  `npm run dev`), R2 `FILES` (audio, levels, raw ElevenLabs transcripts). Local state: `.wrangler/state/`.
+- `src/index.ts`: router and endpoints. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
+  `diarize=true`, the audio streamed from R2 into a hand-built multipart body. `src/store.ts`: D1,
+  linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
+  the channel levels), unit-tested with `node --test` (`npm test`).
+- The ElevenLabs key lives only in `worker/.dev.vars` (gitignored). Never commit it, print it or
+  put it into `wrangler.jsonc`. `worker-configuration.d.ts` is generated (`npm run typecheck`) and gitignored.
+- ElevenLabs facts: `use_multi_channel` cannot be combined with `diarize`; `infer_speaker_names`
+  cannot be combined with `use_speaker_library`; the public API has no way to register speakers
+  in the speaker library.
 
 ## Rules and gotchas
 
@@ -67,5 +92,7 @@ the microphone goes to the left channel, system audio to the right. See README.m
   Core Audio calls can block for minutes (e.g. while a permission prompt is open) and must never stall
   the main thread or each other. `MicMonitor` scans on a background queue. Capture callbacks run on
   per-device queues, writers on their own queues.
+- Transcription must never block or slow recording: `Transcriber` works on its own queue and only
+  reads finished `.m4a` files.
 - User-facing text and docs are in English.
 - Git: work on `main`. Do not leave other branches behind.

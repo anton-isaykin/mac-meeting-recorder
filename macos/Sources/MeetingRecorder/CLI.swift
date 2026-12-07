@@ -9,6 +9,7 @@ enum CLI {
       --standalone           Run the menu bar app in this process, without the login agent
       --diagnose             Show which processes use the microphone and how they are classified
       --command <name>       Send a command to the running app: start | stop | discard | pause | resume
+      --transcribe <file>    Send a recording (.m4a) to the transcription worker now and print the dialogue
       --register-agent       Register the login agent
       --unregister-agent     Unregister the login agent
       --agent-status         Print the login agent status
@@ -29,6 +30,10 @@ enum CLI {
             guard arguments.count > 2 else { print(usage); return 64 }
             CommandChannel.send(arguments[2])
             return 0
+        case "--transcribe":
+            guard arguments.count > 2 else { print(usage); return 64 }
+            ConfigStore.shared.load()
+            return transcribe(URL(fileURLWithPath: arguments[2]))
         case "--register-agent":
             do {
                 try LaunchAgent.register()
@@ -52,6 +57,27 @@ enum CLI {
             return 0
         default:
             return nil
+        }
+    }
+
+    private static func transcribe(_ file: URL) -> Int32 {
+        let config = ConfigStore.shared.config
+        guard let base = config.transcriptionURL else {
+            print("Transcription is off: set transcriptionServer in \(Paths.configFile.path)")
+            return 1
+        }
+        let job = Transcriber.Job(id: Transcriber.recordingID(for: file), audioPath: file.path)
+        print("Sending \(file.lastPathComponent) to \(base.absoluteString) as \(job.id)…")
+        do {
+            let response = try Transcriber.shared.upload(job, base: base, token: config.transcriptionToken)
+            print(response["dialogue"] as? String ?? Transcriber.summary(of: response))
+            return 0
+        } catch let error as Transcriber.UploadError {
+            print("Failed: \(error.message)")
+            return 1
+        } catch {
+            print("Failed: \(error.localizedDescription)")
+            return 1
         }
     }
 

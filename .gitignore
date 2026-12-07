@@ -1,7 +1,16 @@
 .DS_Store
-/.build/
-/build/
-/.swiftpm/
+
+# macOS app build output
+.build/
+/macos/build/
+.swiftpm/
 *.xcodeproj/
 xcuserdata/
 DerivedData/
+
+# Worker: secrets and local state
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+node_modules/
+.wrangler/

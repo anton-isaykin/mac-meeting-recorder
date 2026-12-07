@@ -1,0 +1,32 @@
+// Local-only for now: run with `npm run dev`. Do not deploy (see README).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "meeting-recorder",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "dev": { "ip": "127.0.0.1", "port": 8787 },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "meeting-recorder",
+      // Placeholder: the local database lives in .wrangler/state. A real id is needed only for a deploy.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "meeting-recorder" }],
+  "vars": {
+    // ElevenLabs speech-to-text model.
+    "STT_MODEL": "scribe_v3",
+    // ISO language code of the calls, or empty to detect it automatically.
+    "STT_LANGUAGE": "",
+    // Comma-separated extra languages that may occur in a call (scribe_v3), e.g. "en,ru".
+    "STT_SECONDARY_LANGUAGES": "",
+    // Comma-separated names and terms the model should recognize (company, product, colleague names).
+    "STT_KEYTERMS": "",
+    // "names": guess speaker names from the conversation. "library": match the workspace speaker
+    // library instead (speakers have to be registered on the ElevenLabs website). "off": neither.
+    "STT_SPEAKER_IDENTIFICATION": "names"
+  }
+}
