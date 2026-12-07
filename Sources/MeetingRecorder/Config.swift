@@ -47,7 +47,6 @@ struct AppConfig: Codable, Equatable {
         alwaysRecordBundleIDs: [
             "com.apple.avconferenced",         // FaceTime and phone calls via iPhone
             "com.apple.FaceTime",
-            "com.apple.WebKit",                // Safari web calls (Google Meet etc.)
         ],
         aacBitRate: 96_000,
         notifications: true,

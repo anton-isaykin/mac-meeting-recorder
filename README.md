@@ -132,7 +132,7 @@ Changes are picked up within a few seconds; missing keys fall back to defaults.
 | `micReleaseGraceSeconds` | `60` | how long to wait after the mic is released |
 | `tailAfterMicReleaseSeconds` | `5` | audio kept after the mic was released |
 | `ignoredBundleIDs` | Spokenly, ChatGPT, Claude, Raycast, OBS, Voice Memos, QuickTime, Photo Booth, Siri, terminals | apps that never trigger a recording (prefix match) |
-| `alwaysRecordBundleIDs` | FaceTime / `avconferenced`, Safari WebKit | background processes that do count as calls |
+| `alwaysRecordBundleIDs` | FaceTime / `avconferenced` | background processes that do count as calls |
 | `aacBitRate` | `96000` | bit rate of the output file |
 | `notifications` | `true` | start / saved banners |
 | `minimumFreeDiskGB` | `2` | do not start below this free space |
