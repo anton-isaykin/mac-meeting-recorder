@@ -43,8 +43,8 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   - `Support.swift`: disk space, flock single instance, main-thread watchdog, Core Audio device-change
     notifications, the distributed-notification command channel.
   - `Transcriber.swift`: after a recording is saved, a job file goes to Application Support/uploads; a
-    serial queue PUTs the `.m4a` to the worker, then POSTs the sidecar plus `ChannelLevels` (dBFS per
-    100 ms for both channels, decoded from the `.m4a`). Unreachable server: jobs wait, probed every
+    serial queue sends one `POST /recording` (multipart: the sidecar, `ChannelLevels` (dBFS per
+    100 ms for both channels, decoded from the `.m4a`), then the `.m4a` last). Unreachable server: jobs wait, probed every
     minute, logged once. Other failures: backoff, give up after 12 into `uploads/failed/`.
   - `CLI.swift`: `--diagnose`, `--command`, `--transcribe <file>`, agent registration.
 
@@ -62,10 +62,14 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
 
 - TypeScript on Cloudflare Workers, run **only locally** with `wrangler dev` (`make worker`, port 8787
   on 127.0.0.1). Do not deploy it (`npm run deploy` is disabled on purpose) unless the user asks.
-- Bindings: D1 `DB` (people, recordings, voices, utterances; schema in `migrations/`, applied by
+  Deploy target in `wrangler.jsonc`: Cloudflare account `37863d8a0916ceea23ac3152e73b3ce6`, worker
+  `mac-meeting-recorder`, custom domain `mr.isaykin.com` only (`workers_dev` and `preview_urls` off).
+  Without `INGEST_TOKEN` the worker refuses every request not addressed to localhost.
+- Bindings: D1 `DB` (database `meeting-recordings`: people, recordings, voices, utterances; schema in `migrations/`, applied by
   `npm run dev`), R2 `FILES` (audio, levels, raw ElevenLabs transcripts). Local state: `.wrangler/state/`.
 - `src/index.ts`: router and endpoints. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
-  `diarize=true`, the audio streamed from R2 into a hand-built multipart body. `src/store.ts`: D1,
+  `diarize=true`, the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the
+  `POST /recording` body (the audio part must be last; it goes to R2 without being buffered). `src/store.ts`: D1,
   linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
   the channel levels), unit-tested with `node --test` (`npm test`).
 - The ElevenLabs key lives only in `worker/.dev.vars` (gitignored). Never commit it, print it or

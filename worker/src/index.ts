@@ -1,13 +1,14 @@
-// MeetingRecorder transcription worker (local only for now).
+// MeetingRecorder transcription worker.
 //
-// The macOS app uploads every finished recording here:
-//   PUT  /recordings/:id/audio        the .m4a file (stored in R2)
-//   POST /recordings/:id/transcribe   {metadata, levels}: transcribes it with ElevenLabs (speaker
-//                                     diarization), links each voice to a person, prints the dialogue
+// The macOS app uploads every finished recording here in one request:
+//   POST /recording   multipart/form-data: metadata (JSON), levels (JSON), then the audio (.m4a).
+//                     The audio goes to R2, ElevenLabs transcribes it (speaker diarization), each
+//                     voice is linked to a person, and the dialogue is printed and returned.
 // People (the voices) can then be renamed and merged; see GET / for all endpoints.
 import { parseLevels } from './dialogue.ts';
-import type { SttResponse } from './dialogue.ts';
+import type { Levels, SttResponse } from './dialogue.ts';
 import { SttError, transcribe } from './elevenlabs.ts';
+import { MultipartError, readUpload } from './multipart.ts';
 import {
   aliasStatement,
   createPerson,
@@ -25,8 +26,9 @@ type AppEnv = Env & { INGEST_TOKEN?: string };
 
 const HELP = `MeetingRecorder transcription worker
 
-PUT   /recordings/:id/audio             upload a recording (.m4a body)
-POST  /recordings/:id/transcribe        {"metadata":{...},"levels":{...}}: transcribe and print it
+POST  /recording                        multipart/form-data, in this order: "metadata" (JSON with
+                                        "id"), "levels" (JSON, optional), "audio" (the .m4a, last):
+                                        store, transcribe and print it
                                         (?force=1 transcribes again even if it was done before)
 POST  /recordings/:id/rebuild           relink voices from the stored transcript (no new transcription)
 GET   /recordings                       list recordings
@@ -37,6 +39,7 @@ PATCH /people/:id                       {"name":"Maria Ivanova"}: rename
 POST  /people/:id/merge                 {"into":3}: person :id is the same as person 3
 `;
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 /** A transcription still marked as running after this long is treated as abandoned. */
 const STALE_TRANSCRIBING_MS = 30 * 60 * 1000;
@@ -54,6 +57,10 @@ export default {
   async fetch(request, env): Promise<Response> {
     const appEnv = env as AppEnv;
     try {
+      // Without a token anyone could upload and read transcripts: on a public host, refuse.
+      if (!appEnv.INGEST_TOKEN && !LOCAL_HOSTS.has(new URL(request.url).hostname)) {
+        throw new HttpError(503, 'Set the INGEST_TOKEN secret first: without it the worker answers only on localhost');
+      }
       if (appEnv.INGEST_TOKEN && request.headers.get('authorization') !== `Bearer ${appEnv.INGEST_TOKEN}`) {
         throw new HttpError(401, 'Missing or wrong bearer token');
       }
@@ -72,14 +79,13 @@ async function route(request: Request, env: AppEnv): Promise<Response> {
   const method = request.method;
 
   if (parts.length === 0 && method === 'GET') return new Response(HELP);
+  if (parts.length === 1 && parts[0] === 'recording' && method === 'POST') return receiveRecording(request, env, url);
 
   if (parts[0] === 'recordings') {
     if (parts.length === 1 && method === 'GET') return listRecordings(env);
     const id = parts[1];
     if (!ID_PATTERN.test(id)) throw new HttpError(400, 'Invalid recording id');
     if (parts.length === 2 && method === 'GET') return showRecording(env, id, url);
-    if (parts.length === 3 && parts[2] === 'audio' && method === 'PUT') return uploadAudio(request, env, id);
-    if (parts.length === 3 && parts[2] === 'transcribe' && method === 'POST') return transcribeRecording(request, env, id, url);
     if (parts.length === 3 && parts[2] === 'rebuild' && method === 'POST') return rebuildRecording(env, id, url);
     if (parts.length === 4 && parts[2] === 'speakers' && method === 'PUT') return assignSpeaker(request, env, id, parts[3], url);
   }
@@ -97,32 +103,70 @@ async function route(request: Request, env: AppEnv): Promise<Response> {
 
 // MARK: Recordings
 
-async function uploadAudio(request: Request, env: AppEnv, id: string): Promise<Response> {
+/** POST /recording: stores the audio, then transcribes it. */
+async function receiveRecording(request: Request, env: AppEnv, url: URL): Promise<Response> {
   const length = Number(request.headers.get('content-length'));
   if (!request.body || !Number.isFinite(length) || length <= 0) {
-    throw new HttpError(411, 'Send the audio as the request body, with a Content-Length');
+    throw new HttpError(411, 'Send the recording as multipart/form-data with a Content-Length');
   }
-  await env.FILES.put(audioKey(id), request.body, { httpMetadata: { contentType: 'audio/mp4' } });
+  let upload;
+  try {
+    upload = await readUpload(request.body, request.headers.get('content-type') ?? '', length, 'audio');
+  } catch (error) {
+    if (error instanceof MultipartError) throw new HttpError(error.status, error.message);
+    throw error;
+  }
+
+  let metadata: Record<string, unknown>;
+  let levels: Levels | null = null;
+  let id: string;
+  try {
+    metadata = parseJsonObject(upload.fields.get('metadata') ?? '{}', 'metadata');
+    id = str(metadata.id) ?? upload.fields.get('id') ?? '';
+    if (!ID_PATTERN.test(id)) throw new HttpError(400, 'metadata.id must be 1-128 letters, digits, ".", "_" or "-"');
+    const levelsText = upload.fields.get('levels');
+    if (levelsText !== undefined) {
+      levels = parseLevels(parseJsonObject(levelsText, 'levels'));
+      if (!levels) throw new HttpError(400, 'levels must be {windowMs, mic[], system[]}');
+    }
+  } catch (error) {
+    await upload.file.cancel().catch(() => {});
+    throw error;
+  }
+
+  // The audio streams into R2 as it arrives; an upload that ends badly fails the put.
+  const { readable, writable } = new FixedLengthStream(upload.fileBytes);
+  const [put, piped] = await Promise.allSettled([
+    env.FILES.put(audioKey(id), readable, { httpMetadata: { contentType: 'audio/mp4' } }),
+    upload.file.pipeTo(writable),
+  ]);
+  for (const result of [piped, put]) {
+    if (result.status === 'rejected') {
+      if (result.reason instanceof MultipartError) throw new HttpError(result.reason.status, result.reason.message);
+      throw result.reason;
+    }
+  }
   await env.DB.prepare(
     `INSERT INTO recordings (id, status, audio_bytes) VALUES (?1, 'uploaded', ?2)
      ON CONFLICT (id) DO UPDATE SET audio_bytes = ?2,
-       status = CASE WHEN status = 'transcribed' THEN status ELSE 'uploaded' END,
-       updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`,
+       status = CASE WHEN status IN ('transcribed', 'transcribing') THEN status ELSE 'uploaded' END,
+       updated_at = CASE WHEN status = 'transcribing' THEN updated_at ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END`,
   )
-    .bind(id, length)
+    .bind(id, upload.fileBytes)
     .run();
-  console.log(`Received ${id} (${(length / 1_048_576).toFixed(1)} MB)`);
-  return json({ id, bytes: length });
+  console.log(`Received ${id} (${(upload.fileBytes / 1_048_576).toFixed(1)} MB)`);
+  return transcribeRecording(env, id, metadata, levels, url);
 }
 
-async function transcribeRecording(request: Request, env: AppEnv, id: string, url: URL): Promise<Response> {
+async function transcribeRecording(
+  env: AppEnv,
+  id: string,
+  metadata: Record<string, unknown>,
+  levels: Levels | null,
+  url: URL,
+): Promise<Response> {
   const recording = await getRecording(env.DB, id);
-  if (!recording) throw new HttpError(404, 'Upload the audio first: PUT /recordings/:id/audio');
-  const body = await readJson(request);
-  const metadata = body.metadata && typeof body.metadata === 'object' ? (body.metadata as Record<string, unknown>) : {};
-  const levels = parseLevels(body.levels);
-  if (body.levels !== undefined && !levels) throw new HttpError(400, 'levels must be {windowMs, mic[], system[]}');
-
+  if (!recording) throw new HttpError(404, 'No such recording');
   await env.DB.prepare(
     `UPDATE recordings SET file = ?, app = ?, started_at = ?, duration_seconds = ?, metadata = ? WHERE id = ?`,
   )
@@ -318,6 +362,16 @@ async function mergePerson(request: Request, env: AppEnv, personId: number): Pro
 const audioKey = (id: string) => `audio/${id}.m4a`;
 const levelsKey = (id: string) => `levels/${id}.json`;
 const transcriptKey = (id: string) => `transcripts/${id}.json`;
+
+function parseJsonObject(text: string, field: string): Record<string, unknown> {
+  try {
+    const value = JSON.parse(text);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch {
+    // fall through
+  }
+  throw new HttpError(400, `${field} must be a JSON object`);
+}
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
   try {

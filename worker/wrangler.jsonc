@@ -1,17 +1,22 @@
-// Local-only for now: run with `npm run dev`. Do not deploy (see README).
+// Runs locally with `npm run dev`. Not deployed yet (see README before a deploy).
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "meeting-recorder",
+  "name": "mac-meeting-recorder",
+  "account_id": "37863d8a0916ceea23ac3152e73b3ce6",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  // Reachable only on its own domain: no *.workers.dev address and no preview URLs.
   "workers_dev": false,
-  "dev": { "ip": "127.0.0.1", "port": 8787 },
+  "preview_urls": false,
+  "routes": [{ "pattern": "mr.isaykin.com", "custom_domain": true }],
+  // host: what request.url says under wrangler dev (otherwise the route's domain).
+  "dev": { "ip": "127.0.0.1", "port": 8787, "host": "localhost:8787" },
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "meeting-recorder",
-      // Placeholder: the local database lives in .wrangler/state. A real id is needed only for a deploy.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_name": "meeting-recordings",
+      // No database_id: the local database lives in .wrangler/state, and the first deploy creates
+      // the remote one (wrangler then prints its id to add here).
       "migrations_dir": "migrations"
     }
   ],

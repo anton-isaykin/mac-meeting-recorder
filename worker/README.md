@@ -2,7 +2,10 @@
 
 A Cloudflare Worker that receives finished recordings from the macOS app, transcribes them with
 ElevenLabs Speech-to-Text (with speaker diarization), links every voice to a person and prints the
-dialogue to its console. For now it runs **locally only** (`wrangler dev`); it is not deployed.
+dialogue to its console. For now it runs **locally only** (`wrangler dev`); it is not deployed yet.
+Its deploy target is set in `wrangler.jsonc`: worker `mac-meeting-recorder` on the Cloudflare account
+`37863d8a0916ceea23ac3152e73b3ce6`, served only at `https://mr.isaykin.com` (no `*.workers.dev`
+address, no preview URLs), with the D1 database `meeting-recordings`.
 
 ## Run
 
@@ -20,8 +23,7 @@ transcripts) lives in `.wrangler/state/` and survives restarts; delete that fold
 | Request | What it does |
 |---|---|
 | `GET /` | list of endpoints |
-| `PUT /recordings/:id/audio` | the `.m4a` as the body; stored in R2 |
-| `POST /recordings/:id/transcribe` | `{"metadata": {...}, "levels": {"windowMs":100,"mic":[…],"system":[…]}}`: transcribes, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
+| `POST /recording` | `multipart/form-data` with, in this order, `metadata` (the JSON sidecar; its `id` names the recording), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
 | `POST /recordings/:id/rebuild` | links the voices again from the stored transcript (free) |
 | `GET /recordings` | all recordings with their status |
 | `GET /recordings/:id` | the dialogue as text, also printed to the console; `?format=json` for data |
@@ -29,6 +31,10 @@ transcripts) lives in `.wrangler/state/` and survives restarts; delete that fold
 | `GET /people` | everyone heard so far: id, name, aliases, number of recordings |
 | `PATCH /people/:id` | `{"name": "Maria Ivanova"}`: rename |
 | `POST /people/:id/merge` | `{"into": 3}`: this person is the same as person 3 (the voices and aliases move there) |
+
+By hand: `curl -F 'metadata={"id":"test-1"}' -F audio=@call.m4a localhost:8787/recording`.
+The audio streams into R2 as it arrives, so it never sits in the worker's memory; that is why it
+must be the last part and the request needs a `Content-Length` (curl and the app send one).
 
 Errors come back as `{"error": "..."}`. The app treats 400, 413 and 422 as final (the recording
 cannot be transcribed) and retries everything else.
@@ -64,7 +70,8 @@ aliases. That is how the next call that mentions the same name finds the same pe
 
 Secrets in `.dev.vars`: `ELEVENLABS_API_KEY` (needs the speech-to-text permission) and, optionally,
 `INGEST_TOKEN` (then every request needs `Authorization: Bearer <token>`; set the same value as
-`transcriptionToken` in the app's `config.json`).
+`transcriptionToken` in the app's `config.json`). Without `INGEST_TOKEN` the worker answers only
+requests addressed to localhost, so a deployed copy stays closed until the token is set.
 
 ## Develop
 
@@ -73,5 +80,8 @@ npm test            # unit tests of the dialogue logic (node --test)
 npm run typecheck   # regenerates worker-configuration.d.ts, then tsc
 ```
 
-Limits to keep in mind before a deploy: a request body can be at most 100 MB on Cloudflare (about
-2 hours of audio at 96 kbps); set `INGEST_TOKEN`, a real D1 `database_id` and an R2 bucket first.
+Before the first deploy: `npx wrangler d1 create meeting-recordings` and put the printed
+`database_id` into `wrangler.jsonc`, then `npx wrangler d1 migrations apply meeting-recordings --remote`,
+`npx wrangler secret put ELEVENLABS_API_KEY` and `npx wrangler secret put INGEST_TOKEN`, and enable
+`npm run deploy` in `package.json`. The R2 bucket is created by the deploy if it does not exist.
+A request body can be at most 100 MB on Cloudflare (about 2 hours of audio at 96 kbps).

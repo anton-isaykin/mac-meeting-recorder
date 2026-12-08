@@ -2,9 +2,9 @@ import Accelerate
 import AVFoundation
 import Foundation
 
-/// Sends finished recordings to the transcription worker (`worker/` in the repository):
-/// `PUT /recordings/<id>/audio` with the .m4a, then `POST /recordings/<id>/transcribe` with the
-/// JSON sidecar and the loudness of both channels, which the worker uses to tell which voice is you.
+/// Sends finished recordings to the transcription worker (`worker/` in the repository) in one
+/// `POST /recording` (multipart/form-data): the JSON sidecar, the loudness of both channels (which
+/// the worker uses to tell which voice is you), then the .m4a.
 ///
 /// Every recording becomes a job file in Application Support/MeetingRecorder/uploads first, so it
 /// waits there (across restarts) while the worker is not running, and is sent once it is.
@@ -193,16 +193,54 @@ final class Transcriber {
         if metadata["file"] == nil { metadata["file"] = audio.lastPathComponent }
         let levels = try ChannelLevels.measure(audio)
 
-        let recording = base.appendingPathComponent("recordings").appendingPathComponent(job.id)
-        var put = request(recording.appendingPathComponent("audio"), method: "PUT", token: token)
-        put.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
-        _ = try send(put, file: audio)
+        let boundary = "MeetingRecorder-\(UUID().uuidString)"
+        let body = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MeetingRecorder-upload-\(UUID().uuidString).multipart")
+        defer { try? FileManager.default.removeItem(at: body) }
+        try Self.writeMultipart(
+            to: body, boundary: boundary,
+            fields: [
+                ("metadata", try JSONSerialization.data(withJSONObject: metadata)),
+                ("levels", try JSONSerialization.data(withJSONObject: levels)),
+            ],
+            audio: audio)
 
-        var post = request(recording.appendingPathComponent("transcribe"), method: "POST", token: token)
-        post.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        post.httpBody = try JSONSerialization.data(withJSONObject: ["metadata": metadata, "levels": levels])
-        let body = try send(post, file: nil)
-        return (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        var post = request(base.appendingPathComponent("recording"), method: "POST", token: token)
+        post.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let response = try send(post, file: body)
+        return (try? JSONSerialization.jsonObject(with: response) as? [String: Any]) ?? [:]
+    }
+
+    /// The upload body as a file, so the audio is copied in chunks and never held in memory whole.
+    /// The audio part comes last: the worker streams it into storage as it arrives.
+    private static func writeMultipart(
+        to url: URL, boundary: String, fields: [(name: String, json: Data)], audio: URL
+    ) throws {
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            throw UploadError.retry("cannot create \(url.path)")
+        }
+        let out = try FileHandle(forWritingTo: url)
+        defer { try? out.close() }
+        func text(_ string: String) throws { try out.write(contentsOf: Data(string.utf8)) }
+        for field in fields {
+            try text("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(field.name)\"\r\n")
+            try text("Content-Type: application/json\r\n\r\n")
+            try out.write(contentsOf: field.json)
+            try text("\r\n")
+        }
+        try text("--\(boundary)\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"recording.m4a\"\r\n")
+        try text("Content-Type: audio/mp4\r\n\r\n")
+        let input: FileHandle
+        do {
+            input = try FileHandle(forReadingFrom: audio)
+        } catch {
+            throw UploadError.permanent("cannot read the audio: \(error.localizedDescription)")
+        }
+        defer { try? input.close() }
+        while let chunk = try input.read(upToCount: 4 << 20), !chunk.isEmpty {
+            try out.write(contentsOf: chunk)
+        }
+        try text("\r\n--\(boundary)--\r\n")
     }
 
     private func request(_ url: URL, method: String, token: String) -> URLRequest {

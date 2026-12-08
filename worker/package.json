@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler d1 migrations apply meeting-recorder --local && wrangler dev",
-    "migrate": "wrangler d1 migrations apply meeting-recorder --local",
+    "dev": "wrangler d1 migrations apply meeting-recordings --local && wrangler dev",
+    "migrate": "wrangler d1 migrations apply meeting-recordings --local",
     "types": "wrangler types",
     "typecheck": "wrangler types && tsc --noEmit",
     "test": "node --test \"test/**/*.test.ts\"",
