@@ -199,7 +199,12 @@ async function libraryPerson(db: D1Database, voiceId: string, onMic: boolean, li
 export async function writeTranscript(db: D1Database, recordingId: string, stt: SttResponse): Promise<void> {
   const speakers = await speakersOf(db, recordingId);
   const names = new Map(speakers.map((s) => [s.label, s.name]));
-  const text = formatDialogue(buildUtterances(stt.words), names);
+  const utterances = buildUtterances(stt.words);
+  // A label with only sounds (e.g. typing) has no row in recording_speakers but still gets a name.
+  for (const u of utterances) {
+    if (!names.has(u.label)) names.set(u.label, displayName({ id: null, name: null, isMe: false }, u.label));
+  }
+  const text = formatDialogue(utterances, names);
   await db.prepare('UPDATE recordings SET transcript = ? WHERE id = ?').bind(text, recordingId).run();
 }
 
@@ -282,8 +287,8 @@ export async function renderRecording(db: D1Database, recording: RecordingRow, o
   const transcript =
     recording.transcript ?? (recording.status === 'transcribed' ? '(run POST /recordings/:id/rebuild)' : '(not transcribed)');
   lines.push('', transcript || '(no speech recognized)', '');
-  if (speakers.some((s) => s.anonymous && s.match !== 'minor')) {
-    lines.push(`Name the unknown voices: ${origin}/recordings/${encodeURIComponent(recording.id)}`);
-  }
+  const page = `${origin}/recordings/${encodeURIComponent(recording.id)}`;
+  if (speakers.some((s) => s.match === 'unknown')) lines.push(`Name the unknown voices: ${page}`);
+  else if (speakers.some((s) => s.match === 'me')) lines.push(`Your voice is not in the speaker library yet: ${page}`);
   return lines.join('\n');
 }
