@@ -1,6 +1,12 @@
 import type { SttResponse } from './dialogue.ts';
 
 const STT_URL = 'https://api.elevenlabs.io/v1/speech-to-text';
+// The speaker library is managed by these endpoints of the ElevenLabs website. They work with an API
+// key but are not in the public API reference, so they may change without notice.
+const SPEAKERS_URL = 'https://api.elevenlabs.io/v1/speech-to-text/speakers';
+/** The speaker library refuses samples of 10 seconds or less; the website asks for 10-60 seconds. */
+export const LIBRARY_SAMPLE_MIN_SECONDS = 10;
+export const LIBRARY_SAMPLE_MAX_SECONDS = 60;
 
 /** A failed transcription. `permanent` means retrying the same audio will not help. */
 export class SttError extends Error {
@@ -13,13 +19,12 @@ export class SttError extends Error {
 }
 
 /**
- * Sends the recording to ElevenLabs speech-to-text with speaker diarization.
+ * Sends the recording to ElevenLabs speech-to-text with speaker diarization, matching the voices
+ * against the workspace speaker library.
  * The audio is streamed from R2 into the multipart body, so long calls never sit in memory.
  */
 export async function transcribe(env: Env, audio: R2ObjectBody, filename: string): Promise<SttResponse> {
-  if (!env.ELEVENLABS_API_KEY) {
-    throw new SttError('ELEVENLABS_API_KEY is not set (put it into worker/.dev.vars)', false);
-  }
+  const key = apiKey(env);
   const fields = requestFields(env);
   const boundary = `----MeetingRecorder${crypto.randomUUID().replaceAll('-', '')}`;
   const encoder = new TextEncoder();
@@ -50,7 +55,7 @@ export async function transcribe(env: Env, audio: R2ObjectBody, filename: string
       fetch(STT_URL, {
         method: 'POST',
         headers: {
-          'xi-api-key': env.ELEVENLABS_API_KEY,
+          'xi-api-key': key,
           'content-type': `multipart/form-data; boundary=${boundary}`,
         },
         body: readable,
@@ -80,10 +85,9 @@ function requestFields(env: Env): [string, string][] {
     ['diarize', 'true'],
     ['timestamps_granularity', 'word'],
     ['tag_audio_events', 'true'],
+    // Voices registered in the library come back with their speaker id instead of speaker_N.
+    ['use_speaker_library', 'true'],
   ];
-  const identification = env.STT_SPEAKER_IDENTIFICATION.trim().toLowerCase();
-  if (identification === 'names') fields.push(['infer_speaker_names', 'true']);
-  else if (identification === 'library') fields.push(['use_speaker_library', 'true']);
   if (env.STT_LANGUAGE.trim()) fields.push(['language_code', env.STT_LANGUAGE.trim()]);
   for (const code of list(env.STT_SECONDARY_LANGUAGES)) fields.push(['secondary_language_codes', code]);
   for (const term of list(env.STT_KEYTERMS)) fields.push(['keyterms', term]);
@@ -95,4 +99,53 @@ function list(value: string): string[] {
     .split(',')
     .map((x) => x.trim())
     .filter(Boolean);
+}
+
+/** The speaker library: speaker id → name. */
+export async function listLibrary(env: Env): Promise<Map<string, string>> {
+  const response = await call(env, SPEAKERS_URL, { method: 'GET' });
+  const body = (await response.json()) as { speakers?: { speaker_id: string; name: string }[] };
+  return new Map((body.speakers ?? []).map((s) => [s.speaker_id, s.name]));
+}
+
+/** Registers a voice in the speaker library from an audio sample (10-60 s of one voice). */
+export async function addToLibrary(env: Env, speakerId: string, name: string, sample: Uint8Array): Promise<void> {
+  const form = new FormData();
+  form.append('name', name);
+  form.append('speaker_id', speakerId);
+  form.append('file', new Blob([sample], { type: 'audio/aac' }), `${speakerId}.aac`);
+  await call(env, SPEAKERS_URL, { method: 'POST', body: form });
+}
+
+export async function removeFromLibrary(env: Env, speakerId: string): Promise<void> {
+  await call(env, `${SPEAKERS_URL}/${encodeURIComponent(speakerId)}`, { method: 'DELETE' });
+}
+
+/** A speaker library request that failed; `status` is the HTTP status from ElevenLabs (0: unreachable). */
+export class LibraryError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function call(env: Env, url: string, init: RequestInit): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(url, { ...init, headers: { 'xi-api-key': apiKey(env) } });
+  } catch (error) {
+    throw new LibraryError(`Could not reach ElevenLabs: ${String(error)}`, 0);
+  }
+  if (!response.ok) {
+    const body = (await response.text()).slice(0, 1000);
+    throw new LibraryError(`ElevenLabs speaker library answered ${response.status}: ${body}`, response.status);
+  }
+  return response;
+}
+
+function apiKey(env: Env): string {
+  if (!env.ELEVENLABS_API_KEY) throw new SttError('ELEVENLABS_API_KEY is not set (put it into worker/.dev.vars)', false);
+  return env.ELEVENLABS_API_KEY;
 }

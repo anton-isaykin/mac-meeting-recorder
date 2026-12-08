@@ -120,40 +120,42 @@ The flow:
    and sends it to the worker in one `POST /recording`: the `.json` details, the loudness of
    both channels per 100 ms, then the `.m4a`.
 2. The worker stores the audio (R2), sends it to ElevenLabs Speech-to-Text (`scribe_v3`,
-   `diarize=true`, works for 1:1 and group calls alike) and gets every word with a speaker label.
+   `diarize=true`, `use_speaker_library=true`; works for 1:1 and group calls alike) and gets every
+   word with a speaker label.
 3. Each voice is linked to a **person** with a stable id in the database (D1):
+   - a voice ElevenLabs found in its **speaker library** comes back with that profile's id and
+     goes to that profile's person;
    - **you** are the voice that is loud on the microphone channel and absent from system audio
      (call apps never play your own voice back). Laptop speakers are fine: the echo of a remote
      voice in your microphone stays much quieter than the same voice in system audio;
-   - a voice whose name was heard in the call ("Hi Maria", via ElevenLabs `infer_speaker_names`)
-     goes to the one person known by that name or by an earlier alias;
-   - any other voice becomes a new person ("Person 7"), to be renamed or merged.
+   - any other voice stays unknown (`speaker_N`) until you name it.
 4. The dialogue goes back to the app (it is in the log) and is printed in the worker's console,
-   with the people's names and ids.
+   with the people's names and a link to the recording's page.
+5. On that page (`https://mr.isaykin.com/recordings/<id>`) you listen to each voice and say who it
+   is. An unknown voice is then registered in the ElevenLabs speaker library from its pieces of the
+   recording, and the transcript is relabeled as if ElevenLabs had recognized it; the next call
+   with that person is recognized by itself. Details: [`worker/README.md`](worker/README.md).
 
-Rename and merge people from the terminal (the dialogue ends with ready-made commands), with
-`MR_TOKEN` set to the `INGEST_TOKEN`:
+The same from the terminal, with `MR_TOKEN` set to the `INGEST_TOKEN`:
 
 ```bash
 alias mr='curl -s -H "authorization: Bearer $MR_TOKEN"'
 mr https://mr.isaykin.com/people                                          # everyone, with ids
 mr -X PATCH https://mr.isaykin.com/people/7 -d '{"name":"Maria Ivanova"}'   # rename
 mr -X POST https://mr.isaykin.com/people/9/merge -d '{"into":7}'            # #9 is the same person as #7
-mr -X PUT https://mr.isaykin.com/recordings/<id>/speakers/speaker_2 -d '{"name":"Boris"}'  # fix one voice
+mr -X PUT https://mr.isaykin.com/recordings/<id>/speakers/speaker_2 -d '{"name":"Boris"}'  # name one voice
 mr https://mr.isaykin.com/recordings/<id>                                 # print a dialogue again
 ```
 
-Names you set are kept as aliases of what was heard, so the next call that mentions "Maria" finds
-Maria Ivanova. All endpoints: [`worker/README.md`](worker/README.md).
+All endpoints: [`worker/README.md`](worker/README.md).
 
 - **The worker is not running:** recordings wait in the queue; the app checks every minute and
   sends them once the worker answers. The menu shows "Transcription: N waiting for the server".
 - **Older recordings:** `make transcribe FILE="$HOME/CallRecordings/2026-12/2026-12-07 14-30 Zoom.m4a"`
   sends one now and prints its dialogue.
-- **Speaker library:** ElevenLabs can also match voices against speakers registered in the
-  workspace's speaker library (`STT_SPEAKER_IDENTIFICATION=library` in `worker/wrangler.jsonc`).
-  Its public API has no way to register speakers, so that is done on the ElevenLabs website, if
-  your plan offers it. It cannot be combined with guessing names from the conversation.
+- **Speaker library:** the worker manages it through endpoints of the ElevenLabs website that are
+  not in the public API reference, so they may change. Profiles can also be added or deleted on
+  the ElevenLabs website; a new one is picked up by the next call it recognizes.
 - **Deploy:** `cd worker && npm run deploy` (applies new migrations, then deploys). Secrets:
   `npm run secrets` uploads `worker/.dev.vars`. Details in [`worker/README.md`](worker/README.md).
 

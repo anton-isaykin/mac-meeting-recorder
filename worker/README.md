@@ -1,8 +1,10 @@
 # MeetingRecorder transcription worker
 
 A Cloudflare Worker that receives finished recordings from the macOS app, transcribes them with
-ElevenLabs Speech-to-Text (with speaker diarization), links every voice to a person and prints the
-dialogue to its console. It is deployed as `mac-meeting-recorder` on the Cloudflare account
+ElevenLabs Speech-to-Text (speaker diarization matched against the ElevenLabs speaker library),
+links every voice to a person and prints the dialogue to its console. Voices ElevenLabs does not
+recognize are named on a web page; the worker then registers them in the speaker library, so the
+next call recognizes them. It is deployed as `mac-meeting-recorder` on the Cloudflare account
 `37863d8a0916ceea23ac3152e73b3ce6`, served only at `https://mr.isaykin.com` (no `*.workers.dev`
 address, no preview URLs), with the D1 database `meeting-recordings` and the R2 bucket
 `meeting-recorder`. It also runs locally with `wrangler dev`.
@@ -34,13 +36,14 @@ transcripts) lives in `.wrangler/state/` and survives restarts; delete that fold
 
 | Request | What it does |
 |---|---|
-| `GET /` | list of endpoints |
+| `GET /` | list of endpoints (in a browser: the list of recordings) |
 | `POST /recording` | `multipart/form-data` with, in this order, `metadata` (the JSON sidecar; its `id` names the recording), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
 | `POST /recordings/:id/rebuild` | links the voices again from the stored transcript (free) |
-| `GET /recordings` | all recordings with their status |
-| `GET /recordings/:id` | the dialogue as text, also printed to the console; `?format=json` for data |
-| `PUT /recordings/:id/speakers/:label` | `{"personId": 7}` or `{"name": "Maria Ivanova"}`: who a voice (`speaker_0`, …) of this recording is |
-| `GET /people` | everyone heard so far: id, name, aliases, number of recordings |
+| `GET /recordings` | all recordings with their status (in a browser: a page) |
+| `GET /recordings/:id` | the dialogue as text, also printed to the console; `?format=json` for data. In a browser: a page to listen to every voice and say who it is |
+| `GET /recordings/:id/speakers/:label/sample` | the audio of one voice where it speaks alone (`audio/aac`), the same audio that goes to the speaker library |
+| `PUT /recordings/:id/speakers/:label` | `{"personId": 7}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. An unknown voice (`speaker_N`) is registered in the speaker library (see below) |
+| `GET /people` | everyone heard so far: id, name, aliases, voice profiles, number of recordings |
 | `PATCH /people/:id` | `{"name": "Maria Ivanova"}`: rename |
 | `POST /people/:id/merge` | `{"into": 3}`: this person is the same as person 3 (the voices and aliases move there) |
 
@@ -53,20 +56,47 @@ cannot be transcribed) and retries everything else.
 
 ## How voices become people
 
-ElevenLabs labels the voices of one recording `speaker_0`, `speaker_1`, … The labels mean nothing
-across recordings, so the worker keeps its own people (table `people`) and links each label to one:
+Every transcription is sent with `diarize=true` and `use_speaker_library=true`. ElevenLabs then
+labels a voice it finds in the workspace **speaker library** with that profile's speaker id, and
+any other voice `speaker_0`, `speaker_1`, … (labels that mean nothing across recordings).
 
-1. **You.** The app sends the loudness of both channels per 100 ms. Your voice is loud on the
+1. **Recognized.** The table `voices` says whose profile a speaker id is. A profile registered on
+   the ElevenLabs website that the worker has not seen yet becomes a person with the library's
+   name (or you, if it speaks on the microphone).
+2. **You.** The app sends the loudness of both channels per 100 ms. Your voice is loud on the
    microphone (left) channel and absent from system audio (right), because call apps never play
-   your own voice back. The voice with at least 70% of its speech clearly (10 dB) louder on the
-   microphone is you: the one person with `is_me = 1`, named "Me" until you rename it.
-2. **Known by name.** With `infer_speaker_names`, ElevenLabs guesses names from the conversation
-   ("Hi Maria"). If exactly one person has that name or alias, the voice goes to that person.
-3. **New.** Otherwise a new person is created, named after the guessed name if there is one.
-   Voices with only a few words get no person.
+   your own voice back. An unrecognized voice with at least 70% of its speech clearly (10 dB) louder
+   on the microphone is you: the one person with `is_me = 1`, named "Me" until you rename it.
+3. **Unknown.** Any other voice has no person until you name it. Voices with only a few words are
+   left alone.
 
-Renaming a person keeps the guessed name as an alias; merging keeps the merged person's names as
-aliases. That is how the next call that mentions the same name finds the same person.
+**Naming a voice.** Open the recording in a browser (`/recordings/:id`, the console prints the
+link), listen to each voice and pick a person or type a new name. For an unknown voice
+(`speaker_N`) the worker then:
+
+- cuts the pieces of the recording where only that voice speaks (up to 55 s) out of the `.m4a`,
+  without decoding it (AAC frames copied into an ADTS stream, `src/mp4.ts`). A voice with less
+  than 4 s of such speech is named but not registered. The library wants more than 10 s, so a
+  shorter sample is repeated until it is long enough;
+- registers the sample as a new profile `person-<id>` (`person-<id>-2`, … for more samples of the
+  same person) in the speaker library;
+- relabels the stored ElevenLabs transcript in R2 (`speaker_N` → the profile id), so the recording
+  looks as if ElevenLabs had recognized the voice right away. Nothing is transcribed again.
+
+The library refuses a sample that is too similar to an existing profile. If that profile is the
+same person's, the voice simply gets that profile's id; if it is someone else's, the voice is named
+without registering it, and the answer says which profile ElevenLabs confused it with.
+
+**Transcript.** The whole dialogue is kept as one text in `recordings.transcript`
+(`[mm:ss] Name: words`, one line per turn), written again whenever a voice is named or a person is
+renamed or merged. The raw ElevenLabs transcript stays in R2 (`transcripts/<id>.json`).
+
+**Speaker library caveats.** Creating, listing and deleting library profiles
+(`/v1/speech-to-text/speakers`) works with the API key but is not in the public API reference:
+the ElevenLabs website uses it, so it may change without notice. There is no way to rename a
+profile or add a sample to one: renaming a person here does not rename the profile in ElevenLabs,
+and a new sample becomes a new profile. A profile can also be created from a speaker of a
+transcription made on the ElevenLabs website, but not from one made through the API.
 
 ## Settings
 
@@ -78,7 +108,6 @@ aliases. That is how the next call that mentions the same name finds the same pe
 | `STT_LANGUAGE` | empty (detect) | ISO language code of the calls |
 | `STT_SECONDARY_LANGUAGES` | empty | other languages that occur, comma-separated (`en,ru`) |
 | `STT_KEYTERMS` | empty | names and terms to recognize better, comma-separated |
-| `STT_SPEAKER_IDENTIFICATION` | `names` | `names`: guess names from the conversation; `library`: match the workspace speaker library (speakers are registered on the ElevenLabs website; the public API cannot do it); `off` |
 
 Secrets, locally in `.dev.vars` (see `.dev.vars.example`) and on Cloudflare as worker secrets with
 the same names (`npm run secrets` uploads `.dev.vars`):
@@ -94,7 +123,7 @@ the same names (`npm run secrets` uploads `.dev.vars`):
 ## Develop
 
 ```bash
-npm test            # unit tests of the dialogue logic (node --test)
+npm test            # unit tests of the dialogue logic and the .m4a cutting (node --test)
 npm run typecheck   # regenerates worker-configuration.d.ts, then tsc
 ```
 

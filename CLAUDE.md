@@ -66,19 +66,26 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   (`make worker`, port 8787 on 127.0.0.1).
 - Access (`src/auth.ts`): every request needs `Authorization: Bearer <INGEST_TOKEN>` (the app) or a
   Google sign-in session cookie for an email in `ALLOWED_EMAILS`. Keep it closed by default.
-- Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings, voices, utterances; schema in `migrations/`, applied by
-  `npm run dev`), R2 `FILES` (audio, levels, raw ElevenLabs transcripts). Local state: `.wrangler/state/`.
+- Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings with the whole dialogue as one text in
+  `transcript`, recording_speakers, voices = ElevenLabs speaker library profiles; schema in `migrations/`, applied by
+  `npm run dev`), R2 `FILES` (audio, levels, raw ElevenLabs transcripts, relabeled when a voice is named). Local state: `.wrangler/state/`.
 - `src/index.ts`: router and endpoints. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
-  `diarize=true`, the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the
+  `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the
   `POST /recording` body (the audio part must be last; it goes to R2 without being buffered). `src/store.ts`: D1,
   linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
-  the channel levels), unit-tested with `node --test` (`npm test`).
+  the channel levels, voice sample spans, relabeling). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
+  without decoding (Workers have no ffmpeg). Both unit-tested with `node --test` (`npm test`). `src/pages.ts`: the
+  browser pages, where unknown voices are named and then registered in the speaker library.
 - Secrets (`ELEVENLABS_API_KEY`, `INGEST_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
   `ALLOWED_EMAILS`, `SESSION_SECRET`) live in `worker/.dev.vars` (gitignored) and as worker secrets
   (`npm run secrets`). Never commit them, print them or put them into `wrangler.jsonc`; the repository is public. `worker-configuration.d.ts` is generated (`npm run typecheck`) and gitignored.
 - ElevenLabs facts: `use_multi_channel` cannot be combined with `diarize`; `infer_speaker_names`
-  cannot be combined with `use_speaker_library`; the public API has no way to register speakers
-  in the speaker library.
+  cannot be combined with `use_speaker_library` (which needs `diarize`). The speaker library is managed through
+  undocumented endpoints of the website that accept the API key: `GET`/`POST /v1/speech-to-text/speakers`
+  (multipart `name`, `speaker_id`, `file`: more than 10 s, the site says 10-60 s), `DELETE …/speakers/{id}`. No
+  rename, no added samples, no reuse of an existing `speaker_id`; a sample too similar to an existing profile is
+  refused (400 "too similar to existing speaker '<id>'"). `transcription_task_id` there means a transcription made on
+  the website (`/v1/speech-to-text/tasks`, session auth only), not an API `transcription_id`.
 
 ## Rules and gotchas
 

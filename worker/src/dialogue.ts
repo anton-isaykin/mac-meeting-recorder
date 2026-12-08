@@ -16,7 +16,6 @@ export interface SttResponse {
   words: SttWord[];
   transcription_id?: string | null;
   audio_duration_secs?: number | null;
-  speaker_names?: Record<string, string> | null;
 }
 
 /** Loudness of both channels of the recording, in dBFS per window, computed by the macOS app. */
@@ -125,6 +124,64 @@ export function pickMe(stats: SpeakerStats[]): string | null {
     if (!best || s.micWindows > best.micWindows) best = s;
   }
   return best?.label ?? null;
+}
+
+/**
+ * ElevenLabs labels voices it did not find in the speaker library `speaker_0`, `speaker_1`, ...;
+ * a voice it recognized carries the speaker id it was registered with.
+ */
+export const isAnonymousLabel = (label: string): boolean => /^speaker_\d+$/.test(label);
+
+/** Pieces of a voice shorter than this are left out of a voice sample. */
+export const SAMPLE_MIN_PIECE_SECONDS = 0.6;
+/** A pause longer than this inside one voice's speech splits it into two pieces. */
+const SAMPLE_MAX_PAUSE_SECONDS = 1;
+const SAMPLE_PADDING_SECONDS = 0.15;
+
+/**
+ * Where one voice speaks alone: stretches of its words with no other voice in between, padded a
+ * little but never into another voice. The longest ones are taken until `maxSeconds`, then
+ * returned in time order. This is the audio that goes to the speaker library as a voice sample.
+ */
+export function sampleSpans(words: SttWord[], label: string, maxSeconds: number): [number, number][] {
+  const pieces: [number, number][] = [];
+  let current: [number, number] | null = null;
+  let otherEnd = 0;
+  const close = (limit: number) => {
+    if (!current) return;
+    current[1] = Math.min(current[1] + SAMPLE_PADDING_SECONDS, limit);
+    pieces.push(current);
+    current = null;
+  };
+  for (const word of words) {
+    if (word.type !== 'word' || word.start == null || word.end == null || !word.speaker_id) continue;
+    if (word.speaker_id !== label) {
+      close(word.start);
+      otherEnd = Math.max(otherEnd, word.end);
+      continue;
+    }
+    if (current && word.start - current[1] > SAMPLE_MAX_PAUSE_SECONDS) close(word.start);
+    if (current) current[1] = Math.max(current[1], word.end);
+    else current = [Math.max(word.start - SAMPLE_PADDING_SECONDS, otherEnd, 0), word.end];
+  }
+  close(Infinity);
+
+  const chosen: [number, number][] = [];
+  let total = 0;
+  for (const piece of pieces
+    .filter(([a, b]) => b - a >= SAMPLE_MIN_PIECE_SECONDS)
+    .sort((x, y) => y[1] - y[0] - (x[1] - x[0]))) {
+    if (total >= maxSeconds) break;
+    const take = Math.min(piece[1] - piece[0], maxSeconds - total);
+    chosen.push([piece[0], piece[0] + take]);
+    total += take;
+  }
+  return chosen.sort((x, y) => x[0] - y[0]);
+}
+
+/** The transcript as if ElevenLabs had recognized voice `from` as library speaker `to`. */
+export function relabel(stt: SttResponse, from: string, to: string): SttResponse {
+  return { ...stt, words: stt.words.map((w) => (w.speaker_id === from ? { ...w, speaker_id: to } : w)) };
 }
 
 /** "1:02:03" or "02:03". */

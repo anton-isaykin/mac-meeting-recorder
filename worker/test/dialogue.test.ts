@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildUtterances, formatDialogue, formatTimestamp, pickMe, speakerStats } from '../src/dialogue.ts';
+import {
+  buildUtterances,
+  formatDialogue,
+  formatTimestamp,
+  isAnonymousLabel,
+  pickMe,
+  relabel,
+  sampleSpans,
+  speakerStats,
+} from '../src/dialogue.ts';
 import type { Levels, SttWord } from '../src/dialogue.ts';
 
 const w = (text: string, start: number, end: number, speaker: string): SttWord => ({
@@ -74,4 +83,49 @@ test('timestamps and dialogue lines', () => {
     new Map([['speaker_0', 'Maria']]),
   );
   assert.equal(text, '[00:03] Maria: Hi');
+});
+
+test('voices the speaker library did not recognize are speaker_N', () => {
+  assert.equal(isAnonymousLabel('speaker_0'), true);
+  assert.equal(isAnonymousLabel('speaker_12'), true);
+  assert.equal(isAnonymousLabel('person-3'), false);
+  assert.equal(isAnonymousLabel('anton'), false);
+});
+
+test('a voice sample keeps only the stretches where the voice speaks alone', () => {
+  const words = [
+    w('One', 0, 1, 'speaker_1'),
+    w('two', 1.2, 2, 'speaker_1'),
+    w('Other', 2.1, 3, 'speaker_0'),
+    w('three', 3.05, 4, 'speaker_1'),
+    w('four', 6, 7, 'speaker_1'), // after a pause of 2 s: a separate piece
+    w('x', 9, 9.2, 'speaker_1'), // too short alone
+  ];
+  assert.deepEqual(sampleSpans(words, 'speaker_1', 60), [
+    [0, 2.1], // padded at the end, but only up to where the other voice starts
+    [3, 4.15], // padded at the start, but not into the other voice
+    [5.85, 7.15],
+  ]);
+});
+
+test('a voice sample takes the longest stretches first, up to the limit', () => {
+  const words = [w('a', 0, 1, 'speaker_0'), w('b', 5, 9, 'speaker_0'), w('c', 20, 22, 'speaker_0')];
+  const spans = sampleSpans(words, 'speaker_0', 5);
+  assert.deepEqual(
+    spans.map(([a, b]) => [a, Math.round(b * 100) / 100]),
+    [
+      [4.85, 9.15],
+      [19.85, 20.55],
+    ],
+  );
+});
+
+test('relabeling makes the transcript look as if the library had recognized the voice', () => {
+  const stt = { words: [w('Hi', 0, 1, 'speaker_2'), w('Yo', 1, 2, 'speaker_0'), sp(2)] };
+  const out = relabel(stt, 'speaker_2', 'person-7');
+  assert.deepEqual(
+    out.words.map((x) => x.speaker_id),
+    ['person-7', 'speaker_0', null],
+  );
+  assert.equal(stt.words[0].speaker_id, 'speaker_2'); // the original is untouched
 });
