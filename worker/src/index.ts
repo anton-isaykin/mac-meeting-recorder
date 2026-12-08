@@ -10,7 +10,8 @@
 // voice registers a sample of it in the speaker library, so the next call recognizes it.
 import { Hono } from 'hono';
 import { authenticate } from './auth.ts';
-import { HttpError, ID_PATTERN, personRef, readJson } from './http.ts';
+import { HttpError, personRef, readJson } from './http.ts';
+import { isId } from './ids.ts';
 import type { AppEnv } from './http.ts';
 import { listPeople, mergePerson, renamePerson } from './people.ts';
 import { rebuildRecording, receiveRecording, recordingDetail, listRecordings, transcriptResult } from './recordings.ts';
@@ -28,13 +29,13 @@ GET    /api/recordings/:id                  one recording with its voices and tr
 POST   /api/recordings/:id/rebuild          relink voices from the stored transcript (no new transcription)
 GET    /api/recordings/:id/speakers/:label/sample
                                             the audio of one voice (audio/aac)
-PUT    /api/recordings/:id/speakers/:label  {"personId":7} or {"name":"Maria Ivanova"}: who this voice is;
+PUT    /api/recordings/:id/speakers/:label  {"personId":"per_..."} or {"name":"Maria Ivanova"}: who this voice is;
                                             an unknown voice (speaker_N) is registered in the speaker library
 GET    /api/people                          everyone heard so far, with their speaker library profiles
 PATCH  /api/people/:id                      {"name":"Maria Ivanova"}: rename
-POST   /api/people/:id/merge                {"into":3}: person :id is the same as person 3
+POST   /api/people/:id/merge                {"into":"per_..."}: person :id is the same as that person
 GET    /api/voices                          unregistered voices of recordings, and all library profiles
-PUT    /api/profiles/:voiceId               {"personId":7} or {"name":"..."}: whose voice a library profile is
+PUT    /api/profiles/:voiceId               {"personId":"per_..."} or {"name":"..."}: whose voice a library profile is
 DELETE /api/profiles/:voiceId               delete a profile from the speaker library
 GET    /auth/logout                         sign out of the browser session
 
@@ -92,7 +93,7 @@ api.patch('/people/:id', async (c) => {
 });
 api.post('/people/:id/merge', async (c) => {
   const body = await readJson(c.req.raw);
-  return c.json(await mergePerson(c.env, personId(c.req.param('id')), typeof body.into === 'number' ? body.into : NaN));
+  return c.json(await mergePerson(c.env, personId(c.req.param('id')), isId(body.into, 'per') ? body.into : ''));
 });
 
 api.get('/voices', async (c) => c.json(await voicesOverview(c.env)));
@@ -113,7 +114,7 @@ function wantsHtml(request: Request): boolean {
 }
 
 function recordingId(value: string): string {
-  if (!ID_PATTERN.test(value)) throw new HttpError(400, 'Invalid recording id');
+  if (!isId(value, 'rec')) throw new HttpError(400, 'Invalid recording id');
   return value;
 }
 
@@ -122,8 +123,7 @@ function voiceId(value: string): string {
   return value;
 }
 
-function personId(value: string): number {
-  const id = Number(value);
-  if (!Number.isInteger(id)) throw new HttpError(400, 'Invalid person id');
-  return id;
+function personId(value: string): string {
+  if (!isId(value, 'per')) throw new HttpError(400, 'Invalid person id');
+  return value;
 }

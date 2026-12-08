@@ -14,11 +14,11 @@ export async function listPeople(env: AppEnv) {
      LEFT JOIN recording_speakers rs ON rs.person_id = p.id
      LEFT JOIN recordings r ON r.id = rs.recording_id
      GROUP BY p.id ORDER BY p.is_me DESC, lastHeard DESC`,
-  ).all<{ id: number; name: string | null; isMe: number; nameSource: string | null; aliases: string | null; recordings: number; lastHeard: string | null }>();
+  ).all<{ id: string; name: string | null; isMe: number; nameSource: string | null; aliases: string | null; recordings: number; lastHeard: string | null }>();
   const { results: voices } = await env.DB.prepare(
     `SELECT id, person_id AS personId, recording_id AS recordingId, sample_seconds AS sampleSeconds, created_at AS createdAt
      FROM voices ORDER BY created_at`,
-  ).all<{ id: string; personId: number; recordingId: string | null; sampleSeconds: number | null; createdAt: string }>();
+  ).all<{ id: string; personId: string; recordingId: string | null; sampleSeconds: number | null; createdAt: string }>();
   return people.map((p) => ({
     ...p,
     isMe: p.isMe === 1,
@@ -27,9 +27,9 @@ export async function listPeople(env: AppEnv) {
   }));
 }
 
-export async function renamePerson(env: AppEnv, personId: number, name: string) {
+export async function renamePerson(env: AppEnv, personId: string, name: string) {
   const person = await getPerson(env.DB, personId);
-  if (!person) throw new HttpError(404, `No person #${personId}`);
+  if (!person) throw new HttpError(404, `No person ${personId}`);
   if (!name.trim()) throw new HttpError(400, 'Send {"name": "..."}');
   const statements = [
     env.DB.prepare(`UPDATE people SET name = ?, name_key = ?, name_source = 'user' WHERE id = ?`).bind(
@@ -42,16 +42,16 @@ export async function renamePerson(env: AppEnv, personId: number, name: string) 
   ].filter((s): s is D1PreparedStatement => s !== null);
   await env.DB.batch(statements);
   await refreshTranscripts(env, await recordingsOf(env.DB, personId));
-  console.log(`Person #${personId} is now "${name.trim()}"`);
+  console.log(`Person ${personId} is now "${name.trim()}"`);
   return getPerson(env.DB, personId);
 }
 
 /** Person `personId` is the same as person `into`: voices, profiles and names move there. */
-export async function mergePerson(env: AppEnv, personId: number, into: number) {
-  if (!Number.isInteger(into) || into === personId) throw new HttpError(400, 'Send {"into": N} with another person id');
+export async function mergePerson(env: AppEnv, personId: string, into: string) {
+  if (!into || into === personId) throw new HttpError(400, 'Send {"into": "per_..."} with another person id');
   const [from, target] = await Promise.all([getPerson(env.DB, personId), getPerson(env.DB, into)]);
-  if (!from) throw new HttpError(404, `No person #${personId}`);
-  if (!target) throw new HttpError(404, `No person #${into}`);
+  if (!from) throw new HttpError(404, `No person ${personId}`);
+  if (!target) throw new HttpError(404, `No person ${into}`);
   if (from.is_me) throw new HttpError(400, 'Merge the other person into you instead (swap the ids)');
 
   const statements = [
@@ -70,6 +70,6 @@ export async function mergePerson(env: AppEnv, personId: number, into: number) {
   ].filter((s): s is D1PreparedStatement => s !== null);
   await env.DB.batch(statements);
   await refreshTranscripts(env, await recordingsOf(env.DB, into));
-  console.log(`Person #${personId} merged into #${into}`);
+  console.log(`Person ${personId} merged into ${into}`);
   return getPerson(env.DB, into);
 }

@@ -1,116 +1,175 @@
-import { useState } from 'react';
+import { Pencil } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { api } from '@/api';
 import type { Person } from '@/api';
-import { ErrorNote, PageTitle } from '@/components/Layout';
+import { ErrorNote, Muted, Notice, PageTitle, Time } from '@/components/common';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { when } from '@/lib/format';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useData } from '@/lib/useData';
-import { DeleteProfileButton } from './VoicesPage';
 
 export function PeoplePage() {
   const { data, error, reload } = useData(api.people);
+  const [note, setNote] = useState<string | null>(null);
   return (
     <>
       <PageTitle title="People" />
       <ErrorNote error={error} />
-      {!data && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
-      {data && data.length === 0 && <p className="text-muted-foreground">Nobody yet.</p>}
-      <div className="grid gap-3 md:grid-cols-2">
-        {data?.map((p) => <PersonCard key={p.id} person={p} people={data} onChange={reload} />)}
-      </div>
+      <Notice text={note} onClose={() => setNote(null)} />
+      {!data && !error && <Muted>Loading…</Muted>}
+      {data && data.length === 0 && <Muted>Nobody yet. People appear once their voices are named.</Muted>}
+      {data && data.length > 0 && (
+        <Table className="min-w-[40rem]">
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-full">Name</TableHead>
+              <TableHead className="text-right">Recordings</TableHead>
+              <TableHead>Last heard</TableHead>
+              <TableHead title="Profiles of this person's voice in the ElevenLabs speaker library">ElevenLabs profiles</TableHead>
+              <TableHead>Merge</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {data.map((p) => (
+              <PersonRow
+                key={p.id}
+                person={p}
+                people={data}
+                onDone={(message) => {
+                  setNote(message);
+                  reload();
+                }}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      )}
     </>
   );
 }
 
-function PersonCard({ person: p, people, onChange }: { person: Person; people: Person[]; onChange: () => void }) {
+function PersonRow({ person: p, people, onDone }: { person: Person; people: Person[]; onDone: (message: string) => void }) {
+  const [editing, setEditing] = useState(false);
   const [name, setName] = useState(p.name ?? '');
-  const [into, setInto] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const pencil = useRef<HTMLButtonElement>(null);
 
-  async function run(action: () => Promise<unknown>) {
+  function stopEditing() {
+    setEditing(false);
+    setError(null);
+    setTimeout(() => pencil.current?.focus());
+  }
+
+  async function run(action: () => Promise<unknown>, message: string) {
     setError(null);
     try {
       await action();
-      onChange();
+      setEditing(false);
+      onDone(message);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   }
 
   return (
-    <Card className="gap-3 py-4">
-      <CardHeader className="px-4">
-        <CardTitle className="flex items-center gap-2 text-base">
-          {p.displayName}
-          {p.isMe && <Badge variant="secondary">you</Badge>}
-        </CardTitle>
-        <CardDescription>
-          #{p.id} · {p.recordings} recording{p.recordings === 1 ? '' : 's'}
-          {p.lastHeard ? ` · last ${when(p.lastHeard)}` : ''}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3 px-4">
-        <div>
-          <div className="mb-1 text-xs font-medium text-muted-foreground">ElevenLabs profiles</div>
-          {p.voices.length === 0 ? (
-            <p className="text-sm text-muted-foreground">None yet: name one of their voices on the Voices page.</p>
-          ) : (
-            <div className="flex flex-wrap items-center gap-1">
-              {p.voices.map((v) => (
-                <span key={v.id} className="inline-flex items-center rounded-md border pl-2 font-mono text-xs">
-                  {v.id}
-                  <DeleteProfileButton id={v.id} onDeleted={onChange} />
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void run(() => api.renamePerson(p.id, name));
-          }}
-        >
-          <Input value={name} placeholder="Name" onChange={(e) => setName(e.target.value)} />
-          <Button type="submit" variant="secondary" disabled={!name.trim() || name === p.name}>
-            Rename
-          </Button>
-        </form>
-        {!p.isMe && (
-          <div className="flex gap-2">
-            <Select value={into} onValueChange={setInto}>
-              <SelectTrigger className="flex-1">
-                <SelectValue placeholder="Same person as…" />
-              </SelectTrigger>
-              <SelectContent>
-                {people
-                  .filter((other) => other.id !== p.id)
-                  .map((other) => (
-                    <SelectItem key={other.id} value={String(other.id)}>
-                      {other.displayName}
-                    </SelectItem>
-                  ))}
-              </SelectContent>
-            </Select>
+    <TableRow className="group">
+      <TableCell className="font-medium">
+        {editing ? (
+          <form
+            className="flex items-center gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const typed = name.trim();
+              if (typed && typed !== p.name) void run(() => api.renamePerson(p.id, typed), `${p.displayName} is now ${typed}.`);
+              else stopEditing();
+            }}
+          >
+            <Input
+              autoFocus
+              className="h-7 w-48 px-2 text-base sm:text-sm"
+              value={name}
+              aria-label={`New name for ${p.displayName}`}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Escape' && stopEditing()}
+            />
+            <Button type="submit" size="sm" variant="outline" className="h-7 px-2.5">
+              Save
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2" onClick={stopEditing}>
+              Cancel
+            </Button>
+          </form>
+        ) : (
+          <span className="flex items-center gap-1.5">
+            {p.displayName}
+            {p.isMe && p.name && <Badge variant="outline">you</Badge>}
             <Button
-              variant="secondary"
-              disabled={!into}
+              ref={pencil}
+              variant="ghost"
+              size="icon-xs"
+              className="text-muted-foreground group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:hover)]:opacity-0"
+              aria-label={`Rename ${p.displayName}`}
+              title="Rename"
               onClick={() => {
-                const target = people.find((other) => String(other.id) === into);
-                if (target && confirm(`Merge ${p.displayName} into ${target.displayName}?`)) void run(() => api.mergePerson(p.id, target.id));
+                setName(p.name ?? '');
+                setEditing(true);
               }}
             >
-              Merge
+              <Pencil />
             </Button>
-          </div>
+          </span>
         )}
-        {error && <p className="text-sm text-destructive">{error}</p>}
-      </CardContent>
-    </Card>
+        {error && <div className="text-xs font-normal whitespace-normal text-destructive">{error}</div>}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">{p.recordings}</TableCell>
+      <TableCell className="text-muted-foreground">
+        <Time iso={p.lastHeard} />
+      </TableCell>
+      <TableCell className="font-mono text-xs text-muted-foreground">
+        {p.voices.length > 0 ? (
+          p.voices.map((v) => v.id).join(', ')
+        ) : (
+          <Link to="/voices" className="font-sans text-sm hover:text-foreground hover:underline">
+            None yet
+          </Link>
+        )}
+      </TableCell>
+      <TableCell>
+        {!p.isMe && (
+          <Select
+            value=""
+            onValueChange={(into) => {
+              const target = people.find((other) => other.id === into);
+              if (!target) return;
+              const question =
+                `Merge ${p.displayName} into ${target.displayName}?\n\n` +
+                `${p.displayName}'s recordings, voices and ElevenLabs profiles move to ${target.displayName}, ` +
+                `and ${p.displayName} is removed. This cannot be undone.`;
+              if (confirm(question)) void run(() => api.mergePerson(p.id, target.id), `${p.displayName} merged into ${target.displayName}.`);
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-36 border-transparent text-sm shadow-none hover:border-input data-[size=sm]:h-7 dark:bg-transparent"
+              aria-label={`Merge ${p.displayName} into another person`}
+            >
+              <SelectValue placeholder="Merge into…" />
+            </SelectTrigger>
+            <SelectContent>
+              {people
+                .filter((other) => other.id !== p.id)
+                .map((other) => (
+                  <SelectItem key={other.id} value={other.id}>
+                    {other.displayName}
+                  </SelectItem>
+                ))}
+            </SelectContent>
+          </Select>
+        )}
+      </TableCell>
+    </TableRow>
   );
 }

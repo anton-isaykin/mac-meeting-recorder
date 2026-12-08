@@ -79,10 +79,13 @@ test('timestamps and dialogue lines', () => {
   assert.equal(formatTimestamp(65.9), '01:05');
   assert.equal(formatTimestamp(3725), '1:02:05');
   const text = formatDialogue(
-    [{ label: 'speaker_0', start: 3, end: 4, text: 'Hi' }],
+    [
+      { label: 'speaker_0', start: 3, end: 4, text: 'Hi' },
+      { label: 'speaker_1', start: 4, end: 5, text: 'Hello' },
+    ],
     new Map([['speaker_0', 'Maria']]),
   );
-  assert.equal(text, '[00:03] Maria: Hi');
+  assert.equal(text, 'Maria: Hi\nspeaker_1: Hello');
 });
 
 test('voices the speaker library did not recognize are speaker_N', () => {

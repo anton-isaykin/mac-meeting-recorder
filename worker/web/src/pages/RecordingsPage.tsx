@@ -1,51 +1,93 @@
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { api } from '@/api';
-import { ErrorNote, PageTitle } from '@/components/Layout';
+import type { RecordingSummary } from '@/api';
+import { ErrorNote, Muted, PageTitle, Time } from '@/components/common';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { duration, when } from '@/lib/format';
+import { duration, shortError } from '@/lib/format';
 import { useData } from '@/lib/useData';
 
+const inProgress = (r: RecordingSummary) => r.status === 'uploaded' || r.status === 'transcribing';
+
 export function RecordingsPage() {
-  const { data, error } = useData(api.recordings);
+  // A recording being transcribed changes by itself: check again every 10 s until it is done.
+  const { data, error } = useData(api.recordings, [], { pollMs: 10_000, poll: (list) => list.some(inProgress) });
   const navigate = useNavigate();
   return (
     <>
       <PageTitle title="Recordings" />
       <ErrorNote error={error} />
-      {!data && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
-      {data && data.length === 0 && <p className="text-muted-foreground">Nothing recorded yet.</p>}
+      {!data && !error && <Muted>Loading…</Muted>}
+      {data && data.length === 0 && <Muted>Nothing recorded yet. Calls appear here once the app uploads them.</Muted>}
       {data && data.length > 0 && (
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>When</TableHead>
-              <TableHead>App</TableHead>
-              <TableHead>Length</TableHead>
-              <TableHead>People</TableHead>
-              <TableHead className="text-right">Status</TableHead>
+              <TableHead className="hidden sm:table-cell">App</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">Length</TableHead>
+              <TableHead className="w-full">People</TableHead>
+              <TableHead>Status</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {data.map((r) => (
-              <TableRow key={r.id} className="cursor-pointer" onClick={() => navigate(`/recordings/${encodeURIComponent(r.id)}`)}>
-                <TableCell className="font-medium">{when(r.startedAt ?? r.createdAt, r.id)}</TableCell>
-                <TableCell>{r.app}</TableCell>
-                <TableCell className="tabular-nums">{duration(r.durationSeconds)}</TableCell>
-                <TableCell className="max-w-64 truncate text-muted-foreground">{r.people}</TableCell>
-                <TableCell className="text-right">
-                  {r.unknownVoices > 0 && (
-                    <Badge variant="outline" className="mr-2">
-                      {r.unknownVoices} to name
-                    </Badge>
-                  )}
-                  <Badge variant={r.status === 'failed' ? 'destructive' : 'secondary'}>{r.status}</Badge>
-                </TableCell>
-              </TableRow>
-            ))}
+            {data.map((r) => {
+              const href = `/recordings/${r.id}`;
+              return (
+                <TableRow
+                  key={r.id}
+                  className="cursor-pointer focus-within:bg-muted/30"
+                  onClick={(e) => {
+                    if (window.getSelection()?.toString()) return; // selecting text, not opening
+                    if (e.metaKey || e.ctrlKey) window.open(href, '_blank');
+                    else navigate(href);
+                  }}
+                >
+                  <TableCell className="font-medium">
+                    <Link to={href} onClick={(e) => e.stopPropagation()} className="rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+                      <Time iso={r.startedAt ?? r.createdAt} fallback={r.id} />
+                    </Link>
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell">{r.app}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(r.durationSeconds)}</TableCell>
+                  <TableCell className="max-w-0 min-w-28 truncate text-muted-foreground" title={r.error ?? r.people ?? undefined}>
+                    {r.status === 'failed' && r.error ? shortError(r.error) : r.people}
+                  </TableCell>
+                  <TableCell>
+                    <Status recording={r} />
+                  </TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       )}
     </>
   );
+}
+
+function Status({ recording: r }: { recording: RecordingSummary }) {
+  if (r.status === 'failed') {
+    return (
+      <Badge variant="outline" className="border-destructive/40 text-destructive" title={r.error ?? undefined}>
+        Failed
+      </Badge>
+    );
+  }
+  if (inProgress(r)) {
+    return (
+      <span className="flex items-center gap-1.5 text-muted-foreground">
+        <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />
+        {r.status === 'uploaded' ? 'Queued' : 'Transcribing'}
+      </span>
+    );
+  }
+  if (r.unknownVoices > 0) {
+    return (
+      <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+        {r.unknownVoices} <span className="hidden sm:inline">{r.unknownVoices === 1 ? 'voice' : 'voices'}</span> to name
+      </Badge>
+    );
+  }
+  return null;
 }

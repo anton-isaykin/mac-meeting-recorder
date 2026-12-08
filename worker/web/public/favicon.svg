@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -3 20 20">
+  <!-- The app's menu bar icon (macos/Sources/MeetingRecorder/StatusIcon.swift, idle state). -->
+  <style>g{stroke:#111}@media (prefers-color-scheme:dark){g{stroke:#eee}}</style>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="1.5" y="1.5" width="17" height="11" rx="2.2" stroke-width="1.7"/>
+    <circle cx="6.5" cy="6.2" r="2.1" stroke-width="1.6"/>
+    <circle cx="13.5" cy="6.2" r="2.1" stroke-width="1.6"/>
+    <path d="M6.5 8.3H13.5M5.2 12.5L6.8 10.4H13.2L14.8 12.5" stroke-width="1.4"/>
+  </g>
+</svg>

@@ -132,6 +132,8 @@ export function pickMe(stats: SpeakerStats[]): string | null {
  */
 export const isAnonymousLabel = (label: string): boolean => /^speaker_\d+$/.test(label);
 
+/** A voice with less solo speech than this is not registered in the speaker library: too little to learn from. */
+export const SAMPLE_MIN_SPEECH_SECONDS = 4;
 /** Pieces of a voice shorter than this are left out of a voice sample. */
 export const SAMPLE_MIN_PIECE_SECONDS = 0.6;
 /** A pause longer than this inside one voice's speech splits it into two pieces. */
@@ -195,11 +197,12 @@ export function formatTimestamp(seconds: number): string {
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
-/** The dialogue as plain text, one line per utterance. */
+/**
+ * The dialogue as plain text, one "Name: words" line per utterance. No times: the voices are told
+ * apart by name, and the word timings stay in the raw ElevenLabs transcript in R2.
+ */
 export function formatDialogue(utterances: Utterance[], names: Map<string, string>): string {
-  return utterances
-    .map((u) => `[${formatTimestamp(u.start)}] ${names.get(u.label) ?? u.label}: ${u.text}`)
-    .join('\n');
+  return utterances.map((u) => `${names.get(u.label) ?? u.label}: ${u.text}`).join('\n');
 }
 
 /** Validates levels sent by the app; returns null when they are missing or malformed. */

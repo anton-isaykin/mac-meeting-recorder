@@ -1,5 +1,6 @@
 // Shared bits of the HTTP layer.
 import type { AuthEnv } from './auth.ts';
+import { isId } from './ids.ts';
 
 export type AppEnv = Env & AuthEnv;
 
@@ -13,19 +14,20 @@ export class HttpError extends Error {
   }
 }
 
-export const ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+/** The app's id for a recording (`source_id`); the files in R2 are named after it. */
+export const SOURCE_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 
 export const audioKey = (id: string) => `audio/${id}.m4a`;
 export const levelsKey = (id: string) => `levels/${id}.json`;
 export const transcriptKey = (id: string) => `transcripts/${id}.json`;
 
-/** `{"personId": N}` or `{"name": "..."}`, the way every "who is this" request names a person. */
-export type PersonRef = { personId: number } | { name: string };
+/** `{"personId": "per_..."}` or `{"name": "..."}`, the way every "who is this" request names a person. */
+export type PersonRef = { personId: string } | { name: string };
 
 export function personRef(body: Record<string, unknown>): PersonRef {
-  if (typeof body.personId === 'number' && Number.isInteger(body.personId)) return { personId: body.personId };
+  if (isId(body.personId, 'per')) return { personId: body.personId };
   if (typeof body.name === 'string' && body.name.trim()) return { name: body.name.trim() };
-  throw new HttpError(400, 'Send {"personId": N} or {"name": "..."}');
+  throw new HttpError(400, 'Send {"personId": "per_..."} or {"name": "..."}');
 }
 
 export async function readJson(request: Request): Promise<Record<string, unknown>> {

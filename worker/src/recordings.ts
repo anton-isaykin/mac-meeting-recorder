@@ -1,12 +1,13 @@
 // Recordings: the upload from the app, the transcription, and reading them back.
-import { parseLevels } from './dialogue.ts';
+import { SAMPLE_MIN_SPEECH_SECONDS, parseLevels } from './dialogue.ts';
 import type { Levels, SttResponse } from './dialogue.ts';
 import { SttError, listLibrary, transcribe } from './elevenlabs.ts';
-import { HttpError, ID_PATTERN, audioKey, levelsKey, parseJsonObject, str, transcriptKey } from './http.ts';
+import { HttpError, SOURCE_ID_PATTERN, audioKey, levelsKey, parseJsonObject, str, transcriptKey } from './http.ts';
 import type { AppEnv } from './http.ts';
+import { newId } from './ids.ts';
 import { MultipartError, readUpload } from './multipart.ts';
-import { getRecording, renderRecording, saveTranscript, speakersOf, writeTranscript } from './store.ts';
-import type { LibraryNames, SpeakerView } from './store.ts';
+import { getRecording, namedUtterances, renderRecording, saveTranscript, speakersOf, writeTranscript } from './store.ts';
+import type { LibraryNames, RecordingRow, SpeakerView } from './store.ts';
 
 /** A transcription still marked as running after this long is treated as abandoned. */
 const STALE_TRANSCRIBING_MS = 30 * 60 * 1000;
@@ -36,11 +37,11 @@ export async function receiveRecording(request: Request, env: AppEnv, url: URL):
 
   let metadata: Record<string, unknown>;
   let levels: Levels | null = null;
-  let id: string;
+  let sourceId: string;
   try {
     metadata = parseJsonObject(upload.fields.get('metadata') ?? '{}', 'metadata');
-    id = str(metadata.id) ?? upload.fields.get('id') ?? '';
-    if (!ID_PATTERN.test(id)) throw new HttpError(400, 'metadata.id must be 1-128 letters, digits, ".", "_" or "-"');
+    sourceId = str(metadata.id) ?? upload.fields.get('id') ?? '';
+    if (!SOURCE_ID_PATTERN.test(sourceId)) throw new HttpError(400, 'metadata.id must be 1-128 letters, digits, ".", "_" or "-"');
     const levelsText = upload.fields.get('levels');
     if (levelsText !== undefined) {
       levels = parseLevels(parseJsonObject(levelsText, 'levels'));
@@ -54,7 +55,7 @@ export async function receiveRecording(request: Request, env: AppEnv, url: URL):
   // The audio streams into R2 as it arrives; an upload that ends badly fails the put.
   const { readable, writable } = new FixedLengthStream(upload.fileBytes);
   const [put, piped] = await Promise.allSettled([
-    env.FILES.put(audioKey(id), readable, { httpMetadata: { contentType: 'audio/mp4' } }),
+    env.FILES.put(audioKey(sourceId), readable, { httpMetadata: { contentType: 'audio/mp4' } }),
     upload.file.pipeTo(writable),
   ]);
   for (const result of [piped, put]) {
@@ -63,15 +64,20 @@ export async function receiveRecording(request: Request, env: AppEnv, url: URL):
       throw result.reason;
     }
   }
-  await env.DB.prepare(
-    `INSERT INTO recordings (id, status, audio_bytes) VALUES (?1, 'uploaded', ?2)
-     ON CONFLICT (id) DO UPDATE SET audio_bytes = ?2,
+  // The app uploads a recording again by the same source id (a retry, or ?force=1): same row.
+  // A new recording's id carries the time the call started.
+  const startedAt = Date.parse(str(metadata.started_at) ?? '');
+  const row = await env.DB.prepare(
+    `INSERT INTO recordings (id, source_id, status, audio_bytes) VALUES (?1, ?2, 'uploaded', ?3)
+     ON CONFLICT (source_id) DO UPDATE SET audio_bytes = ?3,
        status = CASE WHEN status IN ('transcribed', 'transcribing') THEN status ELSE 'uploaded' END,
-       updated_at = CASE WHEN status = 'transcribing' THEN updated_at ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END`,
+       updated_at = CASE WHEN status = 'transcribing' THEN updated_at ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END
+     RETURNING id`,
   )
-    .bind(id, upload.fileBytes)
-    .run();
-  console.log(`Received ${id} (${(upload.fileBytes / 1_048_576).toFixed(1)} MB)`);
+    .bind(newId('rec', Number.isFinite(startedAt) ? startedAt : Date.now()), sourceId, upload.fileBytes)
+    .first<{ id: string }>();
+  const id = row!.id;
+  console.log(`Received ${id} from ${sourceId} (${(upload.fileBytes / 1_048_576).toFixed(1)} MB)`);
   return transcribeRecording(env, id, metadata, levels, url);
 }
 
@@ -96,7 +102,7 @@ async function transcribeRecording(
       id,
     )
     .run();
-  if (levels) await env.FILES.put(levelsKey(id), JSON.stringify(levels));
+  if (levels) await env.FILES.put(levelsKey(recording.source_id), JSON.stringify(levels));
 
   const force = url.searchParams.get('force') === '1';
   if (recording.status === 'transcribed' && !force) {
@@ -110,7 +116,7 @@ async function transcribeRecording(
     throw new HttpError(409, 'This recording is being transcribed right now; try again later');
   }
 
-  const audio = await env.FILES.get(audioKey(id));
+  const audio = await env.FILES.get(audioKey(recording.source_id));
   if (!audio) throw new HttpError(404, 'The audio is missing; upload it again');
   await setStatus(env, id, 'transcribing', null);
   const started = Date.now();
@@ -128,16 +134,16 @@ async function transcribeRecording(
     throw new HttpError(permanent ? 422 : 502, message);
   }
   console.log(`Transcribed ${id} in ${Math.round((Date.now() - started) / 1000)} s`);
-  await env.FILES.put(transcriptKey(id), JSON.stringify(stt));
+  await env.FILES.put(transcriptKey(recording.source_id), JSON.stringify(stt));
   await saveTranscript(env.DB, id, stt, levels, libraryNames(env));
   return transcriptResult(env, id, url, 'transcribed');
 }
 
 /** Links the voices again from the stored transcript and levels, without paying for a new transcription. */
 export async function rebuildRecording(env: AppEnv, id: string, url: URL): Promise<TranscriptResult> {
-  if (!(await getRecording(env.DB, id))) throw new HttpError(404, 'No such recording');
-  const stt = await storedTranscript(env, id);
-  const levelsObject = await env.FILES.get(levelsKey(id));
+  const recording = await requireRecording(env, id);
+  const stt = await storedTranscript(env, recording);
+  const levelsObject = await env.FILES.get(levelsKey(recording.source_id));
   const levels = levelsObject ? parseLevels(await levelsObject.json()) : null;
   await saveTranscript(env.DB, id, stt, levels, libraryNames(env));
   return transcriptResult(env, id, url, 'rebuilt');
@@ -166,8 +172,14 @@ export async function listRecordings(env: AppEnv) {
 }
 
 export async function recordingDetail(env: AppEnv, id: string) {
-  const recording = await getRecording(env.DB, id);
-  if (!recording) throw new HttpError(404, 'No such recording');
+  const recording = await requireRecording(env, id);
+  // The dialogue with a name per line, for the interface; the stored text has the same lines.
+  let dialogue: { label: string; name: string; text: string }[] = [];
+  const stored = await env.FILES.get(transcriptKey(recording.source_id));
+  if (stored) {
+    const [utterances, names] = await namedUtterances(env.DB, id, (await stored.json()) as SttResponse);
+    dialogue = utterances.map((u) => ({ label: u.label, name: names.get(u.label) ?? u.label, text: u.text }));
+  }
   return {
     id: recording.id,
     file: recording.file,
@@ -178,12 +190,21 @@ export async function recordingDetail(env: AppEnv, id: string) {
     error: recording.error,
     language: recording.language,
     transcript: recording.transcript,
+    dialogue,
     speakers: await speakersOf(env.DB, id),
+    minSpeechSeconds: SAMPLE_MIN_SPEECH_SECONDS,
   };
 }
 
-export async function storedTranscript(env: AppEnv, id: string): Promise<SttResponse> {
-  const stored = await env.FILES.get(transcriptKey(id));
+export async function requireRecording(env: AppEnv, id: string): Promise<RecordingRow> {
+  const recording = await getRecording(env.DB, id);
+  if (!recording) throw new HttpError(404, `No recording ${id}`);
+  return recording;
+}
+
+/** The raw ElevenLabs transcript of a recording. */
+export async function storedTranscript(env: AppEnv, recording: RecordingRow): Promise<SttResponse> {
+  const stored = await env.FILES.get(transcriptKey(recording.source_id));
   if (!stored) throw new HttpError(404, 'This recording has no stored transcript');
   return (await stored.json()) as SttResponse;
 }
@@ -191,7 +212,8 @@ export async function storedTranscript(env: AppEnv, id: string): Promise<SttResp
 /** Writes the transcripts of these recordings again, after names changed. */
 export async function refreshTranscripts(env: AppEnv, ids: Iterable<string>): Promise<void> {
   for (const id of new Set(ids)) {
-    const stored = await env.FILES.get(transcriptKey(id));
+    const recording = await getRecording(env.DB, id);
+    const stored = recording && (await env.FILES.get(transcriptKey(recording.source_id)));
     if (stored) await writeTranscript(env.DB, id, (await stored.json()) as SttResponse);
   }
 }

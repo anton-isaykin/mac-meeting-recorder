@@ -74,6 +74,10 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
 - Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings with the whole dialogue as one text in
   `transcript`, recording_speakers, voices = ElevenLabs speaker library profiles; schema in `migrations/`, applied by
   `npm run dev`), R2 `FILES` (audio, levels, raw ElevenLabs transcripts, relabeled when a voice is named). Local state: `.wrangler/state/`.
+- Ids (`src/ids.ts`): `<kind>_<Unix seconds in base62><4 random base62>`, e.g. `rec_1xagMG9f3J`; kinds `rec`
+  (recordings), `per` (people), `voi` (voice profiles registered here; older or website-made profiles keep
+  their ElevenLabs speaker ids). A recording keeps the app's own id as `source_id`: uploads are matched by it
+  and the R2 files are named after it (`audio/<source_id>.m4a`, `levels/…`, `transcripts/…`).
 - `src/recordings.ts`: upload, transcription, reading recordings. `src/voices.ts`: naming voices, registering
   samples in the speaker library, linking and deleting library profiles. `src/people.ts`: people. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
   `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the

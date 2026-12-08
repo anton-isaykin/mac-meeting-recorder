@@ -1,9 +1,10 @@
 // D1 access: recordings, the voices found in them, and the people those voices belong to.
 import { buildUtterances, formatDialogue, formatTimestamp, isAnonymousLabel, pickMe, speakerStats } from './dialogue.ts';
-import type { Levels, SttResponse } from './dialogue.ts';
+import type { Levels, SttResponse, Utterance } from './dialogue.ts';
+import { newId } from './ids.ts';
 
 export interface PersonRow {
-  id: number;
+  id: string;
   name: string | null;
   name_source: string | null;
   is_me: number;
@@ -11,6 +12,8 @@ export interface PersonRow {
 
 export interface RecordingRow {
   id: string;
+  /** The app's id for the recording; the files in R2 are named after it. */
+  source_id: string;
   file: string | null;
   app: string | null;
   started_at: string | null;
@@ -26,9 +29,9 @@ export interface RecordingRow {
 
 export interface SpeakerView {
   label: string;
-  personId: number | null;
+  personId: string | null;
   name: string;
-  /** False while the person is only known as "Me" / "Person N", or there is no person yet. */
+  /** False while the person is only known as "Me" / "Unnamed person", or there is no person yet. */
   named: boolean;
   isMe: boolean;
   match: string;
@@ -46,10 +49,10 @@ const MINOR_SECONDS = 2;
 export const nameKey = (name: string): string =>
   name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
 
-export function displayName(person: { id: number | null; name: string | null; isMe: boolean }, label: string): string {
+export function displayName(person: { id: string | null; name: string | null; isMe: boolean }, label: string): string {
   if (person.name) return person.name;
   if (person.isMe) return 'Me';
-  if (person.id !== null) return `Person ${person.id}`;
+  if (person.id !== null) return 'Unnamed person';
   return isAnonymousLabel(label) ? `Voice ${label.replace(/^speaker_/, '')}` : label;
 }
 
@@ -57,21 +60,22 @@ export async function getRecording(db: D1Database, id: string): Promise<Recordin
   return db.prepare('SELECT * FROM recordings WHERE id = ?').bind(id).first<RecordingRow>();
 }
 
-export async function getPerson(db: D1Database, id: number): Promise<PersonRow | null> {
+export async function getPerson(db: D1Database, id: string): Promise<PersonRow | null> {
   return db.prepare('SELECT id, name, name_source, is_me FROM people WHERE id = ?').bind(id).first<PersonRow>();
 }
 
-export async function meId(db: D1Database): Promise<number> {
-  const row = await db.prepare('SELECT id FROM people WHERE is_me = 1').first<{ id: number }>();
+export async function meId(db: D1Database): Promise<string> {
+  const row = await db.prepare('SELECT id FROM people WHERE is_me = 1').first<{ id: string }>();
   if (row) return row.id;
   const created = await db
-    .prepare('INSERT INTO people (is_me) VALUES (1) ON CONFLICT DO NOTHING RETURNING id')
-    .first<{ id: number }>();
-  return created?.id ?? (await db.prepare('SELECT id FROM people WHERE is_me = 1').first<{ id: number }>())!.id;
+    .prepare('INSERT INTO people (id, is_me) VALUES (?, 1) ON CONFLICT DO NOTHING RETURNING id')
+    .bind(newId('per'))
+    .first<{ id: string }>();
+  return created?.id ?? (await db.prepare('SELECT id FROM people WHERE is_me = 1').first<{ id: string }>())!.id;
 }
 
 /** The one person called `name` (by name or by an earlier alias), or null if none or several. */
-export async function findByName(db: D1Database, name: string, includeMe: boolean): Promise<number | null> {
+export async function findByName(db: D1Database, name: string, includeMe: boolean): Promise<string | null> {
   const key = nameKey(name);
   if (!key) return null;
   const { results } = await db
@@ -82,19 +86,20 @@ export async function findByName(db: D1Database, name: string, includeMe: boolea
        WHERE alias_key = ?1 AND (?2 OR people.is_me = 0)`,
     )
     .bind(key, includeMe ? 1 : 0)
-    .all<{ id: number }>();
+    .all<{ id: string }>();
   return results.length === 1 ? results[0].id : null;
 }
 
-export async function createPerson(db: D1Database, name: string | null, source: 'user' | 'library'): Promise<number> {
-  const row = await db
-    .prepare('INSERT INTO people (name, name_key, name_source) VALUES (?, ?, ?) RETURNING id')
-    .bind(name, name ? nameKey(name) : null, name ? source : null)
-    .first<{ id: number }>();
-  return row!.id;
+export async function createPerson(db: D1Database, name: string | null, source: 'user' | 'library'): Promise<string> {
+  const id = newId('per');
+  await db
+    .prepare('INSERT INTO people (id, name, name_key, name_source) VALUES (?, ?, ?, ?)')
+    .bind(id, name, name ? nameKey(name) : null, name ? source : null)
+    .run();
+  return id;
 }
 
-export function aliasStatement(db: D1Database, personId: number, name: string | null): D1PreparedStatement | null {
+export function aliasStatement(db: D1Database, personId: string, name: string | null): D1PreparedStatement | null {
   const key = name ? nameKey(name) : '';
   if (!key) return null;
   return db
@@ -136,7 +141,7 @@ export async function saveTranscript(
     db.prepare('DELETE FROM recording_speakers WHERE recording_id = ?').bind(recordingId),
   ];
   for (const s of stats) {
-    let personId: number | null = null;
+    let personId: string | null = null;
     let match: string;
     if (!isAnonymousLabel(s.label)) {
       personId = await libraryPerson(db, s.label, s.label === meLabel, library);
@@ -173,8 +178,8 @@ export async function saveTranscript(
  * The person of a library voice. A voice registered on the ElevenLabs website is new to us: it
  * becomes a person with the library's name (or you, when it speaks on the microphone).
  */
-async function libraryPerson(db: D1Database, voiceId: string, onMic: boolean, library: LibraryNames): Promise<number> {
-  const voice = await db.prepare('SELECT person_id FROM voices WHERE id = ?').bind(voiceId).first<{ person_id: number }>();
+async function libraryPerson(db: D1Database, voiceId: string, onMic: boolean, library: LibraryNames): Promise<string> {
+  const voice = await db.prepare('SELECT person_id FROM voices WHERE id = ?').bind(voiceId).first<{ person_id: string }>();
   if (voice) return voice.person_id;
   let name: string | null = null;
   try {
@@ -182,7 +187,7 @@ async function libraryPerson(db: D1Database, voiceId: string, onMic: boolean, li
   } catch (error) {
     console.error(`Could not read the speaker library: ${String(error)}`);
   }
-  let personId: number;
+  let personId: string;
   if (onMic) {
     personId = await meId(db);
     if (name) {
@@ -200,6 +205,16 @@ async function libraryPerson(db: D1Database, voiceId: string, onMic: boolean, li
 
 /** Writes the dialogue of a recording as text, with the current names of its voices. */
 export async function writeTranscript(db: D1Database, recordingId: string, stt: SttResponse): Promise<void> {
+  const text = formatDialogue(...(await namedUtterances(db, recordingId, stt)));
+  await db.prepare('UPDATE recordings SET transcript = ? WHERE id = ?').bind(text, recordingId).run();
+}
+
+/** The utterances of a transcript and the current name of every voice in them. */
+export async function namedUtterances(
+  db: D1Database,
+  recordingId: string,
+  stt: SttResponse,
+): Promise<[Utterance[], Map<string, string>]> {
   const speakers = await speakersOf(db, recordingId);
   const names = new Map(speakers.map((s) => [s.label, s.name]));
   const utterances = buildUtterances(stt.words);
@@ -207,12 +222,11 @@ export async function writeTranscript(db: D1Database, recordingId: string, stt: 
   for (const u of utterances) {
     if (!names.has(u.label)) names.set(u.label, displayName({ id: null, name: null, isMe: false }, u.label));
   }
-  const text = formatDialogue(utterances, names);
-  await db.prepare('UPDATE recordings SET transcript = ? WHERE id = ?').bind(text, recordingId).run();
+  return [utterances, names];
 }
 
 /** Recordings in which this person speaks: their transcripts show the person's name. */
-export async function recordingsOf(db: D1Database, personId: number): Promise<string[]> {
+export async function recordingsOf(db: D1Database, personId: string): Promise<string[]> {
   const { results } = await db
     .prepare('SELECT DISTINCT recording_id FROM recording_speakers WHERE person_id = ?')
     .bind(personId)
@@ -234,7 +248,7 @@ export async function speakersOf(db: D1Database, recordingId: string): Promise<S
     .bind(recordingId)
     .all<{
       label: string;
-      person_id: number | null;
+      person_id: string | null;
       match: string;
       mic_share: number | null;
       words: number;
@@ -282,7 +296,7 @@ export async function renderRecording(db: D1Database, recording: RecordingRow, o
 
   const lines = [`━━━ ${title} ━━━`, `Recording ${recording.id}`, 'Voices:'];
   for (const s of speakers) {
-    const id = s.personId !== null ? ` (#${s.personId})` : '';
+    const id = s.personId !== null ? ` (${s.personId})` : '';
     const share = s.micShare !== null ? `, ${Math.round(s.micShare * 100)}% on the mic` : '';
     lines.push(`  ${s.name}${id}, ${s.label}: ${MATCH_NOTES[s.match] ?? s.match}; ${s.words} words${share}`);
   }

@@ -1,6 +1,6 @@
 // Voices and the ElevenLabs speaker library: naming a voice of a recording (which registers an
 // unknown voice in the library), the audio samples, and linking library profiles to people.
-import { isAnonymousLabel, relabel, sampleSpans } from './dialogue.ts';
+import { SAMPLE_MIN_SPEECH_SECONDS, isAnonymousLabel, relabel, sampleSpans } from './dialogue.ts';
 import type { SttResponse } from './dialogue.ts';
 import {
   LIBRARY_SAMPLE_MAX_SECONDS,
@@ -11,23 +11,22 @@ import {
   removeFromLibrary,
 } from './elevenlabs.ts';
 import { HttpError, audioKey, transcriptKey } from './http.ts';
+import { newId } from './ids.ts';
 import type { AppEnv, PersonRef } from './http.ts';
 import { Mp4Error, frameSeconds, framesInSpans, readAacTrack, readAdts, silenceFrames } from './mp4.ts';
-import { refreshTranscripts, storedTranscript, transcriptResult } from './recordings.ts';
+import { refreshTranscripts, requireRecording, storedTranscript, transcriptResult } from './recordings.ts';
 import type { TranscriptResult } from './recordings.ts';
-import { createPerson, displayName, findByName, getPerson, removeOrphansStatement, writeTranscript } from './store.ts';
+import { createPerson, displayName, findByName, getPerson, removeOrphansStatement, speakersOf, writeTranscript } from './store.ts';
 
-/** A voice with less speech than this is not registered in the speaker library: too little to learn from. */
-export const SAMPLE_MIN_SPEECH_SECONDS = 4;
 /** Shorter samples are padded with silence to this length, because the library wants more than 10 seconds. */
 const SAMPLE_TARGET_SECONDS = LIBRARY_SAMPLE_MIN_SECONDS + 1.5;
 /** Leaves room under the library's 60-second limit for the frames around the speech. */
 const SAMPLE_MAX_SPEECH_SECONDS = LIBRARY_SAMPLE_MAX_SECONDS - 5;
 
 /** The person a request means: an existing one by id, or the one with that name, or a new one. */
-export async function resolvePerson(env: AppEnv, ref: PersonRef): Promise<number> {
+export async function resolvePerson(env: AppEnv, ref: PersonRef): Promise<string> {
   if ('personId' in ref) {
-    if (!(await getPerson(env.DB, ref.personId))) throw new HttpError(404, `No person #${ref.personId}`);
+    if (!(await getPerson(env.DB, ref.personId))) throw new HttpError(404, `No person ${ref.personId}`);
     return ref.personId;
   }
   return (await findByName(env.DB, ref.name, true)) ?? (await createPerson(env.DB, ref.name, 'user'));
@@ -43,18 +42,20 @@ export async function assignSpeaker(env: AppEnv, id: string, label: string, ref:
     .bind(id, label)
     .first<{ match: string }>();
   if (!speaker) throw new HttpError(404, `Recording ${id} has no voice ${label}`);
+  const recording = await requireRecording(env, id);
+  const voiceName = (await speakersOf(env.DB, id)).find((s) => s.label === label)?.name ?? label;
   const personId = await resolvePerson(env, ref);
 
-  let stt = await storedTranscript(env, id);
+  let stt = await storedTranscript(env, recording);
   const outcome: VoiceOutcome = isAnonymousLabel(label)
-    ? await registerVoice(env, id, label, personId, stt)
+    ? await registerVoice(env, recording.source_id, id, label, personId, stt)
     : { kind: 'kept' };
   // The voice gets a library label when it was registered now, or when the library already has
   // this person's voice and refused a second, too similar profile.
   const newLabel = outcome.kind === 'registered' || outcome.kind === 'known' ? outcome.voiceId : null;
   if (newLabel) {
     stt = relabel(stt, label, newLabel);
-    await env.FILES.put(transcriptKey(id), JSON.stringify(stt));
+    await env.FILES.put(transcriptKey(recording.source_id), JSON.stringify(stt));
   }
   await env.DB.batch([
     env.DB.prepare(
@@ -62,9 +63,10 @@ export async function assignSpeaker(env: AppEnv, id: string, label: string, ref:
     ).bind(newLabel ?? label, personId, outcome.kind === 'registered' ? 'enrolled' : 'manual', id, label),
     removeOrphansStatement(env.DB),
   ]);
-  const note = outcomeNote(outcome);
+  const person = (await getPerson(env.DB, personId))!;
+  const note = outcomeNote(outcome, voiceName, displayName({ id: person.id, name: person.name, isMe: person.is_me === 1 }, label));
   await writeTranscript(env.DB, id, stt);
-  console.log(`Recording ${id}: ${label} is person #${personId}; ${note}`);
+  console.log(`Recording ${id}: ${label} is person ${personId}; ${note}`);
   return transcriptResult(env, id, url, note);
 }
 
@@ -80,45 +82,43 @@ type VoiceOutcome =
   /** The voice already had a library label. */
   | { kind: 'kept' };
 
-function outcomeNote(outcome: VoiceOutcome): string {
+/** What happened, for the interface and the log: "Voice 1 is now Maria; added to ElevenLabs, …". */
+function outcomeNote(outcome: VoiceOutcome, voiceName: string, personName: string): string {
+  const say = (rest: string) => (voiceName === personName ? `${personName}: ${rest}.` : `${voiceName} is now ${personName}; ${rest}.`);
   switch (outcome.kind) {
     case 'registered':
-      return `registered voice ${outcome.voiceId} in the speaker library (${outcome.seconds.toFixed(1)} s of speech)`;
+      return say(`added to ElevenLabs as profile ${outcome.voiceId} (${outcome.seconds.toFixed(1)} s of speech), so future calls recognize this voice`);
     case 'known':
-      return `the speaker library already has this voice as ${outcome.voiceId}; no new profile`;
+      return say(`ElevenLabs already knows this voice (profile ${outcome.voiceId})`);
     case 'conflict':
-      return (
-        `not registered: the speaker library finds this voice too similar to ${outcome.owner} (${outcome.voiceId}). ` +
-        `If that profile is wrong, delete it on the People page and name the voice again.`
+      return say(
+        `not added to ElevenLabs, which finds this voice too similar to ${outcome.owner} (profile ${outcome.voiceId}). ` +
+          'If that profile is wrong, delete it under ElevenLabs profiles on the Voices page and name the voice again',
       );
     case 'short':
-      return `not registered in the speaker library: less than ${SAMPLE_MIN_SPEECH_SECONDS} s of this voice speaking alone`;
+      return say(`not added to ElevenLabs: less than ${SAMPLE_MIN_SPEECH_SECONDS} s of this voice speaking alone`);
     case 'kept':
-      return 'updated';
+      return voiceName === personName ? `${personName}: saved.` : `${voiceName} is now ${personName}.`;
   }
 }
 
 /** Cuts the speech of one voice out of the recording and registers it as a new profile of the person. */
 async function registerVoice(
   env: AppEnv,
+  sourceId: string,
   recordingId: string,
   label: string,
-  personId: number,
+  personId: string,
   stt: SttResponse,
 ): Promise<VoiceOutcome> {
-  const sample = await cutSample(env, recordingId, stt, label, SAMPLE_TARGET_SECONDS);
+  const sample = await cutSample(env, sourceId, stt, label, SAMPLE_TARGET_SECONDS);
   if (!sample || sample.speechSeconds < SAMPLE_MIN_SPEECH_SECONDS) return { kind: 'short' };
 
   const person = (await getPerson(env.DB, personId))!;
   const name = displayName({ id: person.id, name: person.name, isMe: person.is_me === 1 }, label);
-  const { results } = await env.DB.prepare('SELECT id FROM voices WHERE person_id = ?').bind(personId).all<{ id: string }>();
-  const taken = new Set(results.map((r) => r.id));
-  // A profile id that is free here may still be left over in the library (e.g. after a database
-  // reset), so try the next one when ElevenLabs says it exists.
-  for (let n = 1, tries = 0; tries < 5; n++) {
-    const voiceId = n === 1 ? `person-${personId}` : `person-${personId}-${n}`;
-    if (taken.has(voiceId)) continue;
-    tries++;
+  // The library keeps speaker ids it ever had, so a new random one is tried if this one is taken.
+  for (let tries = 0; tries < 3; tries++) {
+    const voiceId = newId('voi');
     try {
       await addToLibrary(env, voiceId, name, sample.bytes);
     } catch (error) {
@@ -136,12 +136,12 @@ async function registerVoice(
   throw new HttpError(502, 'Could not find a free voice profile id in the speaker library');
 }
 
-async function similarOutcome(env: AppEnv, voiceId: string, personId: number): Promise<VoiceOutcome> {
+async function similarOutcome(env: AppEnv, voiceId: string, personId: string): Promise<VoiceOutcome> {
   const owner = await env.DB.prepare(
     'SELECT p.id, p.name, p.is_me FROM voices v JOIN people p ON p.id = v.person_id WHERE v.id = ?',
   )
     .bind(voiceId)
-    .first<{ id: number; name: string | null; is_me: number }>();
+    .first<{ id: string; name: string | null; is_me: number }>();
   if (owner?.id === personId) return { kind: 'known', voiceId };
   const ownerName = owner
     ? displayName({ id: owner.id, name: owner.name, isMe: owner.is_me === 1 }, voiceId)
@@ -151,7 +151,8 @@ async function similarOutcome(env: AppEnv, voiceId: string, personId: number): P
 
 /** GET …/speakers/:label/sample: what this voice says alone, as ADTS audio. */
 export async function voiceSample(env: AppEnv, id: string, label: string): Promise<Response> {
-  const sample = await cutSample(env, id, await storedTranscript(env, id), label, 0);
+  const recording = await requireRecording(env, id);
+  const sample = await cutSample(env, recording.source_id, await storedTranscript(env, recording), label, 0);
   if (!sample) throw new HttpError(404, `Voice ${label} never speaks alone in recording ${id}`);
   return new Response(sample.bytes, {
     headers: { 'content-type': 'audio/aac', 'cache-control': 'private, max-age=300' },
@@ -164,14 +165,14 @@ export async function voiceSample(env: AppEnv, id: string, label: string): Promi
  */
 async function cutSample(
   env: AppEnv,
-  recordingId: string,
+  sourceId: string,
   stt: SttResponse,
   label: string,
   minSeconds: number,
 ): Promise<{ bytes: Uint8Array; speechSeconds: number } | null> {
   const spans = sampleSpans(stt.words, label, SAMPLE_MAX_SPEECH_SECONDS);
   if (spans.length === 0) return null;
-  const key = audioKey(recordingId);
+  const key = audioKey(sourceId);
   const head = await env.FILES.head(key);
   if (!head) throw new HttpError(404, 'The audio is missing');
   const read = async (offset: number, length: number): Promise<Uint8Array> => {
@@ -209,11 +210,13 @@ export async function voicesOverview(env: AppEnv) {
      JOIN recordings r ON r.id = rs.recording_id
      LEFT JOIN people p ON p.id = rs.person_id
      WHERE rs.match != 'minor' AND rs.label GLOB 'speaker_[0-9]*'
+       -- A named voice is only listed while its person has no profile in the speaker library.
+       AND (rs.person_id IS NULL OR rs.person_id NOT IN (SELECT person_id FROM voices))
      ORDER BY rs.person_id IS NOT NULL, COALESCE(r.started_at, r.created_at) DESC, rs.words DESC`,
   ).all<{
     recordingId: string;
     label: string;
-    personId: number | null;
+    personId: string | null;
     match: string;
     words: number;
     seconds: number;
@@ -239,7 +242,7 @@ export async function voicesOverview(env: AppEnv) {
      FROM voices v JOIN people p ON p.id = v.person_id`,
   ).all<{
     id: string;
-    personId: number;
+    personId: string;
     recordingId: string | null;
     sampleSeconds: number | null;
     personName: string | null;
@@ -279,7 +282,7 @@ export async function voicesOverview(env: AppEnv) {
  * Recordings in which ElevenLabs recognized this profile move to that person.
  */
 export async function linkProfile(env: AppEnv, voiceId: string, ref: PersonRef) {
-  const known = await env.DB.prepare('SELECT person_id FROM voices WHERE id = ?').bind(voiceId).first<{ person_id: number }>();
+  const known = await env.DB.prepare('SELECT person_id FROM voices WHERE id = ?').bind(voiceId).first<{ person_id: string }>();
   if (!known && !(await listLibrary(env)).has(voiceId)) {
     throw new HttpError(404, `No profile ${voiceId} in the speaker library`);
   }
@@ -296,7 +299,7 @@ export async function linkProfile(env: AppEnv, voiceId: string, ref: PersonRef) 
     removeOrphansStatement(env.DB),
   ]);
   await refreshTranscripts(env, results.map((r) => r.recording_id));
-  console.log(`Profile ${voiceId} is person #${personId}`);
+  console.log(`Profile ${voiceId} is person ${personId}`);
   return { id: voiceId, personId };
 }
 

@@ -3,7 +3,7 @@
 
 export interface Speaker {
   label: string;
-  personId: number | null;
+  personId: string | null;
   name: string;
   named: boolean;
   isMe: boolean;
@@ -39,19 +39,21 @@ export interface RecordingDetail {
   error: string | null;
   language: string | null;
   transcript: string | null;
+  dialogue: { label: string; name: string; text: string }[];
   speakers: Speaker[];
+  minSpeechSeconds: number;
 }
 
 export interface Voice {
   id: string;
-  personId: number;
+  personId: string;
   recordingId: string | null;
   sampleSeconds: number | null;
   createdAt: string;
 }
 
 export interface Person {
-  id: number;
+  id: string;
   name: string | null;
   displayName: string;
   isMe: boolean;
@@ -65,7 +67,7 @@ export interface Person {
 export interface Fragment {
   recordingId: string;
   label: string;
-  personId: number | null;
+  personId: string | null;
   personName: string | null;
   isMe: boolean;
   match: string;
@@ -81,7 +83,7 @@ export interface Profile {
   id: string;
   libraryName: string | null;
   inLibrary: boolean | null;
-  personId: number | null;
+  personId: string | null;
   personName: string | null;
   recordings: number;
   sampleSeconds: number | null;
@@ -95,7 +97,10 @@ export interface VoicesOverview {
 }
 
 /** Who a voice or profile is: an existing person, or a new name. */
-export type PersonRef = { personId: number } | { name: string };
+export type PersonRef = { personId: string } | { name: string };
+
+/** Fired on window after every successful change. */
+export const CHANGED = 'mr:changed';
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -109,6 +114,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   }
   const data = (await response.json().catch(() => ({}))) as { error?: string };
   if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+  // Lets the header recount what waits for a decision.
+  if (method !== 'GET') window.dispatchEvent(new Event(CHANGED));
   return data as T;
 }
 
@@ -121,8 +128,8 @@ export const api = {
     call<{ status: string }>('PUT', `/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}`, ref),
   linkProfile: (voiceId: string, ref: PersonRef) => call('PUT', `/profiles/${encodeURIComponent(voiceId)}`, ref),
   deleteProfile: (voiceId: string) => call('DELETE', `/profiles/${encodeURIComponent(voiceId)}`),
-  renamePerson: (id: number, name: string) => call('PATCH', `/people/${id}`, { name }),
-  mergePerson: (id: number, into: number) => call('POST', `/people/${id}/merge`, { into }),
+  renamePerson: (id: string, name: string) => call('PATCH', `/people/${id}`, { name }),
+  mergePerson: (id: string, into: string) => call('POST', `/people/${id}/merge`, { into }),
 };
 
 export const sampleUrl = (recordingId: string, label: string) =>

@@ -1,37 +1,48 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { Person, PersonRef } from '@/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
-/** Pick an existing person or type a new name, then submit. */
+/**
+ * One field for "who is it": suggests the people known so far; a name that is not among them
+ * makes a new person (the field says so). Fits in a table row.
+ */
 export function PersonPicker({
   people,
-  initialPersonId,
+  initialName = '',
   action,
+  label,
   onSubmit,
 }: {
   people: Person[];
-  initialPersonId?: number | null;
+  initialName?: string;
   action: string;
+  /** What the field is for, for screen readers: "Who is Voice 1 (Today 15:00)". */
+  label: string;
   onSubmit: (ref: PersonRef) => Promise<void>;
 }) {
-  const [personId, setPersonId] = useState(initialPersonId ? String(initialPersonId) : '');
-  const [name, setName] = useState('');
+  const listId = useId();
+  const errorId = useId();
+  const [name, setName] = useState(initialName);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
+  const typed = name.trim();
+  const matches = typed ? people.filter((p) => p.displayName.toLocaleLowerCase() === typed.toLocaleLowerCase()) : [];
+  const isNew = typed !== '' && matches.length === 0;
+  const unchanged = typed === initialName.trim();
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    const ref: PersonRef | null = name.trim() ? { name: name.trim() } : personId ? { personId: Number(personId) } : null;
-    if (!ref) {
-      setMessage('Pick a person or type a name.');
+    if (!typed || unchanged) return;
+    if (matches.length > 1) {
+      setMessage(`Several people are called ${typed}: rename one of them on the People page first.`);
       return;
     }
     setBusy(true);
     setMessage(null);
     try {
-      await onSubmit(ref);
+      await onSubmit(matches.length === 1 ? { personId: matches[0].id } : { name: typed });
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -40,26 +51,36 @@ export function PersonPicker({
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <Select value={personId} onValueChange={setPersonId}>
-          <SelectTrigger className="w-48">
-            <SelectValue placeholder="Who is it?" />
-          </SelectTrigger>
-          <SelectContent>
-            {people.map((p) => (
-              <SelectItem key={p.id} value={String(p.id)}>
-                {p.displayName}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Input className="w-48 flex-1" placeholder="or a new name" value={name} onChange={(e) => setName(e.target.value)} />
-        <Button type="submit" disabled={busy}>
-          {busy ? 'Saving…' : action}
-        </Button>
+    <form onSubmit={submit}>
+      <div className="flex items-center gap-1.5">
+      <Input
+        className="h-7 w-44 px-2 text-base sm:text-sm"
+        placeholder="Name or pick…"
+        aria-label={label}
+        aria-describedby={message ? errorId : undefined}
+        aria-invalid={message ? true : undefined}
+        list={listId}
+        value={name}
+        onChange={(e) => {
+          setName(e.target.value);
+          setMessage(null);
+        }}
+      />
+      <datalist id={listId}>
+        {people.map((p) => (
+          <option key={p.id} value={p.displayName} />
+        ))}
+      </datalist>
+      <Button type="submit" size="sm" variant="outline" className="h-7 px-2.5" disabled={busy || !typed || unchanged}>
+        {busy ? 'Saving…' : action}
+      </Button>
+      {isNew && !unchanged && !message && <span className="text-xs text-muted-foreground">new person</span>}
       </div>
-      {message && <p className="text-sm text-destructive">{message}</p>}
+      {message && (
+        <p id={errorId} className="mt-0.5 text-xs whitespace-normal text-destructive">
+          {message}
+        </p>
+      )}
     </form>
   );
 }

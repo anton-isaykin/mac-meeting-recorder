@@ -140,11 +140,11 @@ The same from the terminal, with `MR_TOKEN` set to the `INGEST_TOKEN`:
 
 ```bash
 alias mr='curl -s -H "authorization: Bearer $MR_TOKEN"'
-mr https://mr.isaykin.com/api/people                                          # everyone, with ids
-mr -X PATCH https://mr.isaykin.com/api/people/7 -d '{"name":"Maria Ivanova"}'   # rename
-mr -X POST https://mr.isaykin.com/api/people/9/merge -d '{"into":7}'            # #9 is the same person as #7
-mr -X PUT https://mr.isaykin.com/api/recordings/<id>/speakers/speaker_2 -d '{"name":"Boris"}'  # name one voice
-mr 'https://mr.isaykin.com/api/recordings/<id>?format=text'               # print a dialogue again
+mr https://mr.isaykin.com/api/people                                                      # everyone, with ids
+mr -X PATCH https://mr.isaykin.com/api/people/per_1xb2Kq7mZp -d '{"name":"Maria Ivanova"}'  # rename
+mr -X POST https://mr.isaykin.com/api/people/per_1xb3Ab12Cd/merge -d '{"into":"per_1xb2Kq7mZp"}'  # the same person
+mr -X PUT https://mr.isaykin.com/api/recordings/rec_1xagMG9f3J/speakers/speaker_2 -d '{"name":"Boris"}'  # name one voice
+mr 'https://mr.isaykin.com/api/recordings/rec_1xagMG9f3J?format=text'                     # print a dialogue again
 ```
 
 All endpoints: [`worker/README.md`](worker/README.md).
