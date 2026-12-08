@@ -15,8 +15,7 @@
     {
       "binding": "DB",
       "database_name": "meeting-recordings",
-      // No database_id: the local database lives in .wrangler/state, and the first deploy creates
-      // the remote one (wrangler then prints its id to add here).
+      "database_id": "04144a19-e480-4dab-ae2a-f8fa7c63fcf3",
       "migrations_dir": "migrations"
     }
   ],

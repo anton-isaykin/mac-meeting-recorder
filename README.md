@@ -7,10 +7,11 @@ a browser, FaceTime, …), MeetingRecorder records two channels — your microph
 system audio (everyone else) — until the call app lets go of the microphone. Each call
 becomes one stereo `.m4a` file plus a `.json` file with details.
 
-Next to the app lives a Cloudflare Worker (`worker/`, for now run locally only). Right after a
-recording is saved, the app sends it to the worker, which transcribes it with ElevenLabs
-(separating the speakers) and prints the dialogue in its console. Recordings themselves stay on
-this Mac; while the worker is not running, nothing leaves it (recordings wait in a queue).
+Next to the app lives a Cloudflare Worker (`worker/`, deployed at `https://mr.isaykin.com`).
+Right after a recording is saved, the app uploads it to the worker, which keeps a copy in R2,
+transcribes it with ElevenLabs (separating the speakers) and stores the dialogue in D1. Only the
+app (with its bearer token) and a browser signed in with an allowed Google account can reach it.
+With `transcriptionServer` empty, nothing leaves this Mac.
 
 ## Repository layout
 
@@ -103,35 +104,43 @@ To split the channels yourself: `ffmpeg -i call.m4a -map_channel 0.0.0 me.wav -m
 
 ## Transcription
 
+The app sends recordings to `transcriptionServer` with `transcriptionToken` (the worker's
+`INGEST_TOKEN`), both in `config.json`. In a browser, `https://mr.isaykin.com` asks for a Google
+sign-in; only the emails in the worker's `ALLOWED_EMAILS` get in. To run the worker on this Mac
+instead (`transcriptionServer` = `http://127.0.0.1:8787`, every call printed in that terminal):
+
 ```bash
-cp worker/.dev.vars.example worker/.dev.vars   # once; put the ElevenLabs API key into it
+cp worker/.dev.vars.example worker/.dev.vars   # once; fill in the keys
 make worker                                    # runs the worker on http://127.0.0.1:8787
 ```
 
-Keep that terminal open: every transcribed call is printed there. The flow:
+The flow:
 
 1. A recording is saved. The app queues it in `~/Library/Application Support/MeetingRecorder/uploads/`
-   and sends it to the worker: first the `.m4a`, then the `.json` details plus the loudness of
-   both channels per 100 ms.
-2. The worker stores the audio (local R2), sends it to ElevenLabs Speech-to-Text (`scribe_v3`,
+   and sends it to the worker in one `POST /recording`: the `.json` details, the loudness of
+   both channels per 100 ms, then the `.m4a`.
+2. The worker stores the audio (R2), sends it to ElevenLabs Speech-to-Text (`scribe_v3`,
    `diarize=true`, works for 1:1 and group calls alike) and gets every word with a speaker label.
-3. Each voice is linked to a **person** with a stable id in a local database (D1):
+3. Each voice is linked to a **person** with a stable id in the database (D1):
    - **you** are the voice that is loud on the microphone channel and absent from system audio
      (call apps never play your own voice back). Laptop speakers are fine: the echo of a remote
      voice in your microphone stays much quieter than the same voice in system audio;
    - a voice whose name was heard in the call ("Hi Maria", via ElevenLabs `infer_speaker_names`)
      goes to the one person known by that name or by an earlier alias;
    - any other voice becomes a new person ("Person 7"), to be renamed or merged.
-4. The dialogue is printed in the worker's console, with the people's names and ids.
+4. The dialogue goes back to the app (it is in the log) and is printed in the worker's console,
+   with the people's names and ids.
 
-Rename and merge people from the terminal (the console output shows ready-made commands):
+Rename and merge people from the terminal (the dialogue ends with ready-made commands), with
+`MR_TOKEN` set to the `INGEST_TOKEN`:
 
 ```bash
-curl -s localhost:8787/people                                          # everyone, with ids
-curl -s -X PATCH localhost:8787/people/7 -d '{"name":"Maria Ivanova"}'   # rename
-curl -s -X POST localhost:8787/people/9/merge -d '{"into":7}'            # #9 is the same person as #7
-curl -s -X PUT localhost:8787/recordings/<id>/speakers/speaker_2 -d '{"name":"Boris"}'  # fix one voice
-curl -s localhost:8787/recordings/<id>                                 # print a dialogue again
+alias mr='curl -s -H "authorization: Bearer $MR_TOKEN"'
+mr https://mr.isaykin.com/people                                          # everyone, with ids
+mr -X PATCH https://mr.isaykin.com/people/7 -d '{"name":"Maria Ivanova"}'   # rename
+mr -X POST https://mr.isaykin.com/people/9/merge -d '{"into":7}'            # #9 is the same person as #7
+mr -X PUT https://mr.isaykin.com/recordings/<id>/speakers/speaker_2 -d '{"name":"Boris"}'  # fix one voice
+mr https://mr.isaykin.com/recordings/<id>                                 # print a dialogue again
 ```
 
 Names you set are kept as aliases of what was heard, so the next call that mentions "Maria" finds
@@ -145,7 +154,8 @@ Maria Ivanova. All endpoints: [`worker/README.md`](worker/README.md).
   workspace's speaker library (`STT_SPEAKER_IDENTIFICATION=library` in `worker/wrangler.jsonc`).
   Its public API has no way to register speakers, so that is done on the ElevenLabs website, if
   your plan offers it. It cannot be combined with guessing names from the conversation.
-- **Not deployed:** the worker runs only on this Mac with `wrangler dev`; `npm run deploy` is disabled.
+- **Deploy:** `cd worker && npm run deploy` (applies new migrations, then deploys). Secrets:
+  `npm run secrets` uploads `worker/.dev.vars`. Details in [`worker/README.md`](worker/README.md).
 
 ## Menu
 
@@ -182,7 +192,7 @@ Changes are picked up within a few seconds; missing keys fall back to defaults.
 | `notifications` | `true` | start / saved banners |
 | `minimumFreeDiskGB` | `2` | do not start below this free space |
 | `transcriptionServer` | `http://127.0.0.1:8787` | where recordings are sent for transcription; empty turns it off |
-| `transcriptionToken` | empty | sent as a bearer token, if the worker has `INGEST_TOKEN` set |
+| `transcriptionToken` | empty | the worker's `INGEST_TOKEN`, sent as a bearer token (required: the worker refuses requests without it) |
 
 To find an app's bundle ID: `osascript -e 'id of app "Zoom"'`, or look at
 **Microphone Activity** in the menu while the app uses the mic. You can also run `make diagnose`.

@@ -262,13 +262,13 @@ export async function renderRecording(db: D1Database, recording: RecordingRow, o
   const unnamed = speakers.find((s) => s.personId !== null && !s.named);
   if (unnamed) {
     lines.push(
-      `Name ${unnamed.name}: curl -X PATCH ${origin}/people/${unnamed.personId} -H 'content-type: application/json' -d '{"name":"Full Name"}'`,
+      `Name ${unnamed.name}: curl -X PATCH ${origin}/people/${unnamed.personId} -H "authorization: Bearer $MR_TOKEN" -H 'content-type: application/json' -d '{"name":"Full Name"}'`,
     );
   }
   const fresh = speakers.find((s) => s.match === 'new' && s.personId !== null);
   if (fresh) {
     lines.push(
-      `${fresh.name} is someone known as #N: curl -X POST ${origin}/people/${fresh.personId}/merge -H 'content-type: application/json' -d '{"into":N}'`,
+      `${fresh.name} is someone known as #N: curl -X POST ${origin}/people/${fresh.personId}/merge -H "authorization: Bearer $MR_TOKEN" -H 'content-type: application/json' -d '{"into":N}'`,
     );
   }
   return lines.join('\n');

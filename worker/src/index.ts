@@ -7,6 +7,8 @@
 // People (the voices) can then be renamed and merged; see GET / for all endpoints.
 import { parseLevels } from './dialogue.ts';
 import type { Levels, SttResponse } from './dialogue.ts';
+import { authenticate } from './auth.ts';
+import type { AuthEnv } from './auth.ts';
 import { SttError, transcribe } from './elevenlabs.ts';
 import { MultipartError, readUpload } from './multipart.ts';
 import {
@@ -22,7 +24,7 @@ import {
   speakersOf,
 } from './store.ts';
 
-type AppEnv = Env & { INGEST_TOKEN?: string };
+type AppEnv = Env & AuthEnv;
 
 const HELP = `MeetingRecorder transcription worker
 
@@ -37,9 +39,11 @@ PUT   /recordings/:id/speakers/:label   {"personId":7} or {"name":"Maria Ivanova
 GET   /people                           everyone heard so far, with their ids
 PATCH /people/:id                       {"name":"Maria Ivanova"}: rename
 POST  /people/:id/merge                 {"into":3}: person :id is the same as person 3
+GET   /auth/logout                      sign out of the browser session
+
+Every request needs "Authorization: Bearer <INGEST_TOKEN>" or a Google sign-in (/auth/login).
 `;
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 /** A transcription still marked as running after this long is treated as abandoned. */
 const STALE_TRANSCRIBING_MS = 30 * 60 * 1000;
@@ -57,13 +61,9 @@ export default {
   async fetch(request, env): Promise<Response> {
     const appEnv = env as AppEnv;
     try {
-      // Without a token anyone could upload and read transcripts: on a public host, refuse.
-      if (!appEnv.INGEST_TOKEN && !LOCAL_HOSTS.has(new URL(request.url).hostname)) {
-        throw new HttpError(503, 'Set the INGEST_TOKEN secret first: without it the worker answers only on localhost');
-      }
-      if (appEnv.INGEST_TOKEN && request.headers.get('authorization') !== `Bearer ${appEnv.INGEST_TOKEN}`) {
-        throw new HttpError(401, 'Missing or wrong bearer token');
-      }
+      // Everything needs the app's bearer token or a Google sign-in (see auth.ts).
+      const refused = await authenticate(request, appEnv);
+      if (refused) return refused;
       return await route(request, appEnv);
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);

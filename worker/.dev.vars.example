@@ -1,5 +1,12 @@
-# Copy to .dev.vars (gitignored) and fill in. Read by `wrangler dev`.
+# Copy to .dev.vars (gitignored) and fill in. Read by `wrangler dev`; the deployed worker has the
+# same names as secrets (`npx wrangler secret bulk .dev.vars`).
 ELEVENLABS_API_KEY=sk_...
-# Optional: when set, every request must send "Authorization: Bearer <token>"
+# The app's bearer token: every request from the app sends "Authorization: Bearer <token>"
 # (set the same value as transcriptionToken in the app's config.json).
 INGEST_TOKEN=
+# Google sign-in for the browser: the OAuth client (type "Web application") and who may sign in.
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+ALLOWED_EMAILS=you@example.com
+# Any long random string; it signs the session cookies (changing it signs everyone out).
+SESSION_SECRET=

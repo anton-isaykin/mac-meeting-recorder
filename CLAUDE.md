@@ -60,20 +60,22 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
 
 ## Worker (`worker/`)
 
-- TypeScript on Cloudflare Workers, run **only locally** with `wrangler dev` (`make worker`, port 8787
-  on 127.0.0.1). Do not deploy it (`npm run deploy` is disabled on purpose) unless the user asks.
-  Deploy target in `wrangler.jsonc`: Cloudflare account `37863d8a0916ceea23ac3152e73b3ce6`, worker
-  `mac-meeting-recorder`, custom domain `mr.isaykin.com` only (`workers_dev` and `preview_urls` off).
-  Without `INGEST_TOKEN` the worker refuses every request not addressed to localhost.
-- Bindings: D1 `DB` (database `meeting-recordings`: people, recordings, voices, utterances; schema in `migrations/`, applied by
+- TypeScript on Cloudflare Workers. Deployed: Cloudflare account `37863d8a0916ceea23ac3152e73b3ce6`,
+  worker `mac-meeting-recorder`, custom domain `mr.isaykin.com` only (`workers_dev` and
+  `preview_urls` off). Deploy (`npm run deploy`) only when the user asks. Locally: `wrangler dev`
+  (`make worker`, port 8787 on 127.0.0.1).
+- Access (`src/auth.ts`): every request needs `Authorization: Bearer <INGEST_TOKEN>` (the app) or a
+  Google sign-in session cookie for an email in `ALLOWED_EMAILS`. Keep it closed by default.
+- Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings, voices, utterances; schema in `migrations/`, applied by
   `npm run dev`), R2 `FILES` (audio, levels, raw ElevenLabs transcripts). Local state: `.wrangler/state/`.
 - `src/index.ts`: router and endpoints. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
   `diarize=true`, the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the
   `POST /recording` body (the audio part must be last; it goes to R2 without being buffered). `src/store.ts`: D1,
   linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
   the channel levels), unit-tested with `node --test` (`npm test`).
-- The ElevenLabs key lives only in `worker/.dev.vars` (gitignored). Never commit it, print it or
-  put it into `wrangler.jsonc`. `worker-configuration.d.ts` is generated (`npm run typecheck`) and gitignored.
+- Secrets (`ELEVENLABS_API_KEY`, `INGEST_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+  `ALLOWED_EMAILS`, `SESSION_SECRET`) live in `worker/.dev.vars` (gitignored) and as worker secrets
+  (`npm run secrets`). Never commit them, print them or put them into `wrangler.jsonc`; the repository is public. `worker-configuration.d.ts` is generated (`npm run typecheck`) and gitignored.
 - ElevenLabs facts: `use_multi_channel` cannot be combined with `diarize`; `infer_speaker_names`
   cannot be combined with `use_speaker_library`; the public API has no way to register speakers
   in the speaker library.

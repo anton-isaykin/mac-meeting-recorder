@@ -8,7 +8,9 @@
     "types": "wrangler types",
     "typecheck": "wrangler types && tsc --noEmit",
     "test": "node --test \"test/**/*.test.ts\"",
-    "deploy": "echo 'Deploying is disabled: this worker runs locally only (npm run dev).' && exit 1"
+    "deploy": "wrangler d1 migrations apply meeting-recordings --remote && wrangler deploy",
+    "migrate:remote": "wrangler d1 migrations apply meeting-recordings --remote",
+    "secrets": "wrangler secret bulk .dev.vars"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

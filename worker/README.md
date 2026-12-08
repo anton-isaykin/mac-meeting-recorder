@@ -2,10 +2,22 @@
 
 A Cloudflare Worker that receives finished recordings from the macOS app, transcribes them with
 ElevenLabs Speech-to-Text (with speaker diarization), links every voice to a person and prints the
-dialogue to its console. For now it runs **locally only** (`wrangler dev`); it is not deployed yet.
-Its deploy target is set in `wrangler.jsonc`: worker `mac-meeting-recorder` on the Cloudflare account
+dialogue to its console. It is deployed as `mac-meeting-recorder` on the Cloudflare account
 `37863d8a0916ceea23ac3152e73b3ce6`, served only at `https://mr.isaykin.com` (no `*.workers.dev`
-address, no preview URLs), with the D1 database `meeting-recordings`.
+address, no preview URLs), with the D1 database `meeting-recordings` and the R2 bucket
+`meeting-recorder`. It also runs locally with `wrangler dev`.
+
+## Access
+
+Nothing is open. Every request needs one of:
+
+- `Authorization: Bearer <INGEST_TOKEN>`: the app, and `curl` from the terminal;
+- a browser session from a Google sign-in (`/auth/login`, 30 days) with an email listed in
+  `ALLOWED_EMAILS`. A browser that is not signed in is sent to Google; `/auth/logout` signs out.
+
+The Google OAuth client (type "Web application") needs these **Authorized redirect URIs**:
+`https://mr.isaykin.com/auth/callback` and, for `wrangler dev`, `http://localhost:8787/auth/callback`
+(open the local worker as `http://localhost:8787`, not `127.0.0.1`).
 
 ## Run
 
@@ -68,10 +80,16 @@ aliases. That is how the next call that mentions the same name finds the same pe
 | `STT_KEYTERMS` | empty | names and terms to recognize better, comma-separated |
 | `STT_SPEAKER_IDENTIFICATION` | `names` | `names`: guess names from the conversation; `library`: match the workspace speaker library (speakers are registered on the ElevenLabs website; the public API cannot do it); `off` |
 
-Secrets in `.dev.vars`: `ELEVENLABS_API_KEY` (needs the speech-to-text permission) and, optionally,
-`INGEST_TOKEN` (then every request needs `Authorization: Bearer <token>`; set the same value as
-`transcriptionToken` in the app's `config.json`). Without `INGEST_TOKEN` the worker answers only
-requests addressed to localhost, so a deployed copy stays closed until the token is set.
+Secrets, locally in `.dev.vars` (see `.dev.vars.example`) and on Cloudflare as worker secrets with
+the same names (`npm run secrets` uploads `.dev.vars`):
+
+| Secret | Meaning |
+|---|---|
+| `ELEVENLABS_API_KEY` | needs the speech-to-text permission |
+| `INGEST_TOKEN` | the app's bearer token; the same value as `transcriptionToken` in the app's `config.json` |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | the Google OAuth client |
+| `ALLOWED_EMAILS` | comma-separated emails that may sign in |
+| `SESSION_SECRET` | random string that signs the session cookies; changing it signs everyone out |
 
 ## Develop
 
@@ -80,8 +98,12 @@ npm test            # unit tests of the dialogue logic (node --test)
 npm run typecheck   # regenerates worker-configuration.d.ts, then tsc
 ```
 
-Before the first deploy: `npx wrangler d1 create meeting-recordings` and put the printed
-`database_id` into `wrangler.jsonc`, then `npx wrangler d1 migrations apply meeting-recordings --remote`,
-`npx wrangler secret put ELEVENLABS_API_KEY` and `npx wrangler secret put INGEST_TOKEN`, and enable
-`npm run deploy` in `package.json`. The R2 bucket is created by the deploy if it does not exist.
-A request body can be at most 100 MB on Cloudflare (about 2 hours of audio at 96 kbps).
+## Deploy
+
+```bash
+npm run deploy      # applies new D1 migrations remotely, then wrangler deploy
+npm run secrets     # uploads every secret from .dev.vars
+```
+
+A request body can be at most 100 MB on Cloudflare (about 2 hours of audio at 96 kbps). Reading
+the upload takes about 30 ms of CPU per 45 MB, above the 10 ms of the Workers Free plan.
