@@ -131,7 +131,7 @@ The flow:
    - any other voice stays unknown (`speaker_N`) until you name it.
 4. The dialogue goes back to the app (it is in the log) and is printed in the worker's console,
    with the people's names and a link to the recording's page.
-5. On that page (`https://mr.isaykin.com/recordings/<id>`) you listen to each voice and say who it
+5. In the browser interface (`https://mr.isaykin.com`, page Voices) you listen to each voice and say who it
    is. An unknown voice is then registered in the ElevenLabs speaker library from its pieces of the
    recording, and the transcript is relabeled as if ElevenLabs had recognized it; the next call
    with that person is recognized by itself. Details: [`worker/README.md`](worker/README.md).
@@ -140,11 +140,11 @@ The same from the terminal, with `MR_TOKEN` set to the `INGEST_TOKEN`:
 
 ```bash
 alias mr='curl -s -H "authorization: Bearer $MR_TOKEN"'
-mr https://mr.isaykin.com/people                                          # everyone, with ids
-mr -X PATCH https://mr.isaykin.com/people/7 -d '{"name":"Maria Ivanova"}'   # rename
-mr -X POST https://mr.isaykin.com/people/9/merge -d '{"into":7}'            # #9 is the same person as #7
-mr -X PUT https://mr.isaykin.com/recordings/<id>/speakers/speaker_2 -d '{"name":"Boris"}'  # name one voice
-mr https://mr.isaykin.com/recordings/<id>                                 # print a dialogue again
+mr https://mr.isaykin.com/api/people                                          # everyone, with ids
+mr -X PATCH https://mr.isaykin.com/api/people/7 -d '{"name":"Maria Ivanova"}'   # rename
+mr -X POST https://mr.isaykin.com/api/people/9/merge -d '{"into":7}'            # #9 is the same person as #7
+mr -X PUT https://mr.isaykin.com/api/recordings/<id>/speakers/speaker_2 -d '{"name":"Boris"}'  # name one voice
+mr 'https://mr.isaykin.com/api/recordings/<id>?format=text'               # print a dialogue again
 ```
 
 All endpoints: [`worker/README.md`](worker/README.md).

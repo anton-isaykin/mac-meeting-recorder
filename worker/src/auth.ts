@@ -1,5 +1,6 @@
 // Access control: every request needs either the app's bearer token (INGEST_TOKEN) or a browser
 // session from a Google sign-in with an allowed email (ALLOWED_EMAILS). Nothing is open.
+// A session lasts 30 days from its last use: every request renews it (at most once an hour).
 //
 //   GET /auth/login      redirects to Google (?next=/path to come back to)
 //   GET /auth/callback   Google redirects here; sets the session cookie
@@ -18,41 +19,52 @@ export interface AuthEnv {
 const SESSION_COOKIE = 'mr_session';
 const STATE_COOKIE = 'mr_oauth';
 const SESSION_SECONDS = 30 * 24 * 3600;
+/** A session cookie older than this is issued again on the next request. */
+const SESSION_RENEW_AFTER_SECONDS = 3600;
 const STATE_SECONDS = 600;
 const GOOGLE_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
 
 const encoder = new TextEncoder();
 
+/** What authenticate decided: answer with `response`, or go on (and set `renew` as a cookie, if any). */
+export type AuthResult = { response: Response } | { response: null; renew: string | null };
+
 /**
- * Answers /auth/* and refuses requests that are not signed in. Returns null when the request
- * may go on to the router.
+ * Answers /auth/* and refuses requests that are not signed in. Otherwise the request may go on to
+ * the router; a browser session that is due for renewal comes back as a Set-Cookie value.
  */
-export async function authenticate(request: Request, env: AuthEnv): Promise<Response | null> {
+export async function authenticate(request: Request, env: AuthEnv): Promise<AuthResult> {
   const url = new URL(request.url);
-  if (url.pathname === '/auth/login') return startLogin(url, env);
-  if (url.pathname === '/auth/callback') return finishLogin(request, url, env);
+  if (url.pathname === '/auth/login') return { response: startLogin(url, env) };
+  if (url.pathname === '/auth/callback') return { response: await finishLogin(request, url, env) };
   if (url.pathname === '/auth/logout') {
-    return text('Signed out.', 200, { 'set-cookie': cookie(url, SESSION_COOKIE, '', '/', 0) });
+    return { response: text('Signed out.', 200, { 'set-cookie': cookie(url, SESSION_COOKIE, '', '/', 0) }) };
   }
 
   const bearer = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
   if (bearer !== undefined) {
-    if (env.INGEST_TOKEN && safeEqual(bearer, env.INGEST_TOKEN)) return null;
-    return json({ error: 'Wrong bearer token' }, 401);
+    if (env.INGEST_TOKEN && safeEqual(bearer, env.INGEST_TOKEN)) return { response: null, renew: null };
+    return { response: json({ error: 'Wrong bearer token' }, 401) };
   }
   const session = readCookie(request, SESSION_COOKIE);
   if (session && env.SESSION_SECRET) {
-    const email = await verifySession(session, env.SESSION_SECRET, Date.now());
-    if (email && allowedEmails(env).has(email)) return null;
+    const now = Date.now();
+    const verified = await readSession(session, env.SESSION_SECRET, now);
+    if (verified && allowedEmails(env).has(verified.email)) {
+      const renew = needsRenewal(verified.expiresAt, now)
+        ? cookie(url, SESSION_COOKIE, await signSession(verified.email, env.SESSION_SECRET, now + SESSION_SECONDS * 1000), '/', SESSION_SECONDS)
+        : null;
+      return { response: null, renew };
+    }
   }
 
   if (request.method === 'GET' && (request.headers.get('accept') ?? '').includes('text/html')) {
     const login = new URL('/auth/login', url);
     login.searchParams.set('next', url.pathname + url.search);
-    return Response.redirect(login.toString(), 302);
+    return { response: Response.redirect(login.toString(), 302) };
   }
-  return json({ error: `Sign in at ${url.origin}/auth/login, or send Authorization: Bearer <INGEST_TOKEN>` }, 401);
+  return { response: json({ error: `Sign in at ${url.origin}/auth/login, or send Authorization: Bearer <INGEST_TOKEN>` }, 401) };
 }
 
 function startLogin(url: URL, env: AuthEnv): Response {
@@ -147,6 +159,15 @@ export async function signSession(email: string, secret: string, expiresAt: numb
 
 /** The email of a valid, unexpired session cookie, or null. */
 export async function verifySession(value: string, secret: string, now: number): Promise<string | null> {
+  return (await readSession(value, secret, now))?.email ?? null;
+}
+
+/** Whether a session expiring at `expiresAt` (ms) was issued long enough ago to issue it again. */
+export function needsRenewal(expiresAt: number, now: number): boolean {
+  return expiresAt - now < (SESSION_SECONDS - SESSION_RENEW_AFTER_SECONDS) * 1000;
+}
+
+async function readSession(value: string, secret: string, now: number): Promise<{ email: string; expiresAt: number } | null> {
   const [payload, signature] = value.split('.');
   if (!payload || !signature) return null;
   try {
@@ -154,7 +175,7 @@ export async function verifySession(value: string, secret: string, now: number):
     if (!valid) return null;
     const { e, x } = JSON.parse(new TextDecoder().decode(fromBase64url(payload))) as { e?: unknown; x?: unknown };
     if (typeof e !== 'string' || typeof x !== 'number' || x * 1000 <= now) return null;
-    return e;
+    return { email: e, expiresAt: x * 1000 };
   } catch {
     return null;
   }

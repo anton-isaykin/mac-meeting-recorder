@@ -3,8 +3,10 @@
 A Cloudflare Worker that receives finished recordings from the macOS app, transcribes them with
 ElevenLabs Speech-to-Text (speaker diarization matched against the ElevenLabs speaker library),
 links every voice to a person and prints the dialogue to its console. Voices ElevenLabs does not
-recognize are named on a web page; the worker then registers them in the speaker library, so the
-next call recognizes them. It is deployed as `mac-meeting-recorder` on the Cloudflare account
+recognize are named in the browser interface; the worker then registers them in the speaker
+library, so the next call recognizes them. The worker is a [Hono](https://hono.dev) app; the
+interface (`web/`) is a small React app with [shadcn/ui](https://ui.shadcn.com) components, built
+by Vite into `dist/web` and served as Workers static assets. It is deployed as `mac-meeting-recorder` on the Cloudflare account
 `37863d8a0916ceea23ac3152e73b3ce6`, served only at `https://mr.isaykin.com` (no `*.workers.dev`
 address, no preview URLs), with the D1 database `meeting-recordings` and the R2 bucket
 `meeting-recorder`. It also runs locally with `wrangler dev`.
@@ -14,8 +16,12 @@ address, no preview URLs), with the D1 database `meeting-recordings` and the R2 
 Nothing is open. Every request needs one of:
 
 - `Authorization: Bearer <INGEST_TOKEN>`: the app, and `curl` from the terminal;
-- a browser session from a Google sign-in (`/auth/login`, 30 days) with an email listed in
-  `ALLOWED_EMAILS`. A browser that is not signed in is sent to Google; `/auth/logout` signs out.
+- a browser session from a Google sign-in (`/auth/login`) with an email listed in
+  `ALLOWED_EMAILS`. The session lasts 30 days from its last use: every request renews it (at most
+  once an hour). A browser that is not signed in is sent to Google; `/auth/logout` signs out.
+
+The worker runs first for every path (`assets.run_worker_first`), so even the interface's files
+are only served after this check.
 
 The Google OAuth client (type "Web application") needs these **Authorized redirect URIs**:
 `https://mr.isaykin.com/auth/callback` and, for `wrangler dev`, `http://localhost:8787/auth/callback`
@@ -25,27 +31,43 @@ The Google OAuth client (type "Web application") needs these **Authorized redire
 
 ```bash
 cp .dev.vars.example .dev.vars   # put ELEVENLABS_API_KEY into it (the file is gitignored)
-npm install
-npm run dev                      # applies database migrations, then serves http://127.0.0.1:8787
+npm install                      # also installs web/
+npm run dev                      # builds the interface, applies migrations, serves http://127.0.0.1:8787
 ```
 
-From the repository root, `make worker` does the same. Local data (database, stored audio and
+From the repository root, `make worker` does the same. After changing `web/`, run `npm run build`
+(wrangler dev serves the built files). Local data (database, stored audio and
 transcripts) lives in `.wrangler/state/` and survives restarts; delete that folder to start over.
+
+## Interface
+
+Open `https://mr.isaykin.com` (or `http://localhost:8787`) in a browser:
+
+- **Recordings**: every call; a click opens its transcript and who spoke.
+- **Voices**: voices ElevenLabs did not recognize, each with a player for its solo speech. Pick a
+  person or type a name: the voice is registered in the ElevenLabs speaker library and the
+  transcript updated. Below, voices known here but not in the library yet (yours, or too short),
+  and every library profile with the person it belongs to: link a profile (one registered on the
+  ElevenLabs website, say) to a person, or several profiles to one person, or delete one.
+- **People**: everyone, with their ElevenLabs profile ids; rename, merge, delete a profile.
 
 ## Endpoints
 
 | Request | What it does |
 |---|---|
-| `GET /` | list of endpoints (in a browser: the list of recordings) |
+| `GET /` | list of endpoints (in a browser: the interface) |
 | `POST /recording` | `multipart/form-data` with, in this order, `metadata` (the JSON sidecar; its `id` names the recording), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
-| `POST /recordings/:id/rebuild` | links the voices again from the stored transcript (free) |
-| `GET /recordings` | all recordings with their status (in a browser: a page) |
-| `GET /recordings/:id` | the dialogue as text, also printed to the console; `?format=json` for data. In a browser: a page to listen to every voice and say who it is |
-| `GET /recordings/:id/speakers/:label/sample` | the audio of one voice where it speaks alone (`audio/aac`), the same audio that goes to the speaker library |
-| `PUT /recordings/:id/speakers/:label` | `{"personId": 7}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. An unknown voice (`speaker_N`) is registered in the speaker library (see below) |
-| `GET /people` | everyone heard so far: id, name, aliases, voice profiles, number of recordings |
-| `PATCH /people/:id` | `{"name": "Maria Ivanova"}`: rename |
-| `POST /people/:id/merge` | `{"into": 3}`: this person is the same as person 3 (the voices and aliases move there) |
+| `GET /api/recordings` | all recordings with their status |
+| `GET /api/recordings/:id` | one recording: details, voices, transcript; `?format=text` for console text (also printed) |
+| `POST /api/recordings/:id/rebuild` | links the voices again from the stored transcript (free) |
+| `GET /api/recordings/:id/speakers/:label/sample` | the audio of one voice where it speaks alone (`audio/aac`) |
+| `PUT /api/recordings/:id/speakers/:label` | `{"personId": 7}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. An unknown voice (`speaker_N`) is registered in the speaker library (see below) |
+| `GET /api/people` | everyone heard so far: id, name, aliases, ElevenLabs profiles, number of recordings |
+| `PATCH /api/people/:id` | `{"name": "Maria Ivanova"}`: rename |
+| `POST /api/people/:id/merge` | `{"into": 3}`: this person is the same as person 3 (voices, profiles and aliases move there) |
+| `GET /api/voices` | voices of recordings that are not in the speaker library, and every library profile with its person |
+| `PUT /api/profiles/:voiceId` | `{"personId": 7}` or `{"name": "..."}`: whose voice a library profile is (several profiles may belong to one person) |
+| `DELETE /api/profiles/:voiceId` | deletes a profile from the speaker library; recordings keep who their voices are |
 
 By hand: `curl -F 'metadata={"id":"test-1"}' -F audio=@call.m4a localhost:8787/recording`.
 The audio streams into R2 as it arrives, so it never sits in the worker's memory; that is why it
@@ -70,14 +92,14 @@ any other voice `speaker_0`, `speaker_1`, … (labels that mean nothing across r
 3. **Unknown.** Any other voice has no person until you name it. Voices with only a few words are
    left alone.
 
-**Naming a voice.** Open the recording in a browser (`/recordings/:id`, the console prints the
-link), listen to each voice and pick a person or type a new name. For an unknown voice
+**Naming a voice.** Open the Voices page (the console prints the link), listen to each voice and
+pick a person or type a new name. For an unknown voice
 (`speaker_N`) the worker then:
 
 - cuts the pieces of the recording where only that voice speaks (up to 55 s) out of the `.m4a`,
   without decoding it (AAC frames copied into an ADTS stream, `src/mp4.ts`). A voice with less
   than 4 s of such speech is named but not registered. The library wants more than 10 s, so a
-  shorter sample is repeated until it is long enough;
+  shorter sample gets silence at the end (silent AAC frames) until it is 11.5 s long;
 - registers the sample as a new profile `person-<id>` (`person-<id>-2`, … for more samples of the
   same person) in the speaker library;
 - relabels the stored ElevenLabs transcript in R2 (`speaker_N` → the profile id), so the recording
@@ -123,14 +145,15 @@ the same names (`npm run secrets` uploads `.dev.vars`):
 ## Develop
 
 ```bash
-npm test            # unit tests of the dialogue logic and the .m4a cutting (node --test)
-npm run typecheck   # regenerates worker-configuration.d.ts, then tsc
+npm test            # unit tests: dialogue logic, .m4a cutting, sessions (node --test)
+npm run typecheck   # regenerates worker-configuration.d.ts, then tsc for the worker and web/
+npm run build       # builds the interface into dist/web
 ```
 
 ## Deploy
 
 ```bash
-npm run deploy      # applies new D1 migrations remotely, then wrangler deploy
+npm run deploy      # builds the interface, applies new D1 migrations remotely, then wrangler deploy
 npm run secrets     # uploads every secret from .dev.vars
 ```
 

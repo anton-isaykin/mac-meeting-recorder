@@ -102,11 +102,14 @@ export function aliasStatement(db: D1Database, personId: number, name: string | 
     .bind(personId, key);
 }
 
-/** Deletes people no recording and no voice profile refers to any more, unless they were named by hand. */
+/**
+ * Deletes people no recording and no voice profile refers to any more, unless they were named by
+ * hand (a person made from a library profile's name goes once the profile is linked elsewhere).
+ */
 export function removeOrphansStatement(db: D1Database): D1PreparedStatement {
   return db.prepare(
     `DELETE FROM people
-     WHERE is_me = 0 AND (name_source IS NULL OR name_source = 'inferred')
+     WHERE is_me = 0 AND (name_source IS NULL OR name_source IN ('inferred', 'library'))
        AND id NOT IN (SELECT person_id FROM recording_speakers WHERE person_id IS NOT NULL)
        AND id NOT IN (SELECT person_id FROM voices)`,
   );
@@ -287,8 +290,7 @@ export async function renderRecording(db: D1Database, recording: RecordingRow, o
   const transcript =
     recording.transcript ?? (recording.status === 'transcribed' ? '(run POST /recordings/:id/rebuild)' : '(not transcribed)');
   lines.push('', transcript || '(no speech recognized)', '');
-  const page = `${origin}/recordings/${encodeURIComponent(recording.id)}`;
-  if (speakers.some((s) => s.match === 'unknown')) lines.push(`Name the unknown voices: ${page}`);
-  else if (speakers.some((s) => s.match === 'me')) lines.push(`Your voice is not in the speaker library yet: ${page}`);
+  if (speakers.some((s) => s.match === 'unknown')) lines.push(`Name the unknown voices: ${origin}/voices`);
+  else if (speakers.some((s) => s.match === 'me')) lines.push(`Your voice is not in the speaker library yet: ${origin}/voices`);
   return lines.join('\n');
 }

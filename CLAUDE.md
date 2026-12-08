@@ -65,17 +65,23 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   `preview_urls` off). Deploy (`npm run deploy`) only when the user asks. Locally: `wrangler dev`
   (`make worker`, port 8787 on 127.0.0.1).
 - Access (`src/auth.ts`): every request needs `Authorization: Bearer <INGEST_TOKEN>` (the app) or a
-  Google sign-in session cookie for an email in `ALLOWED_EMAILS`. Keep it closed by default.
+  Google sign-in session cookie for an email in `ALLOWED_EMAILS` (30 days from the last use, renewed hourly).
+  Keep it closed by default: `assets.run_worker_first` makes even the interface's files pass the check.
+- Hono app (`src/index.ts`): `POST /recording` and `GET /` (the app's probe) stay at the root; the JSON API
+  is under `/api`; any other GET is the interface from the `ASSETS` binding (single-page app). The interface
+  is `web/` (its own package: React, react-router, Tailwind v4, shadcn/ui components in `web/src/components/ui`),
+  built by Vite into `dist/web` (gitignored; `npm run build`, run by `dev` and `deploy`).
 - Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings with the whole dialogue as one text in
   `transcript`, recording_speakers, voices = ElevenLabs speaker library profiles; schema in `migrations/`, applied by
   `npm run dev`), R2 `FILES` (audio, levels, raw ElevenLabs transcripts, relabeled when a voice is named). Local state: `.wrangler/state/`.
-- `src/index.ts`: router and endpoints. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
+- `src/recordings.ts`: upload, transcription, reading recordings. `src/voices.ts`: naming voices, registering
+  samples in the speaker library, linking and deleting library profiles. `src/people.ts`: people. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
   `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the
   `POST /recording` body (the audio part must be last; it goes to R2 without being buffered). `src/store.ts`: D1,
   linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
   the channel levels, voice sample spans, relabeling). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
-  without decoding (Workers have no ffmpeg). Both unit-tested with `node --test` (`npm test`). `src/pages.ts`: the
-  browser pages, where unknown voices are named and then registered in the speaker library.
+  without decoding (Workers have no ffmpeg). Both unit-tested with `node --test` (`npm test`). Short samples
+  are padded with silent AAC frames (mono/stereo) to pass the library's 10-second minimum.
 - Secrets (`ELEVENLABS_API_KEY`, `INGEST_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
   `ALLOWED_EMAILS`, `SESSION_SECRET`) live in `worker/.dev.vars` (gitignored) and as worker secrets
   (`npm run secrets`). Never commit them, print them or put them into `wrangler.jsonc`; the repository is public. `worker-configuration.d.ts` is generated (`npm run typecheck`) and gitignored.

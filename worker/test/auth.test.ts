@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedEmails, emailFromIdToken, safeNext, signSession, verifySession } from '../src/auth.ts';
+import { allowedEmails, emailFromIdToken, needsRenewal, safeNext, signSession, verifySession } from '../src/auth.ts';
 
 const b64 = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const idToken = (claims: object) => `${b64({ alg: 'RS256' })}.${b64(claims)}.signature`;
@@ -46,4 +46,13 @@ test('returns only to paths on this site', () => {
 test('parses the allowed emails', () => {
   assert.deepEqual([...allowedEmails({ ALLOWED_EMAILS: ' A@x.com, b@y.com ,,' })], ['a@x.com', 'b@y.com']);
   assert.equal(allowedEmails({}).size, 0);
+});
+
+test('a session is issued again an hour after it was, so it lasts 30 days from the last use', () => {
+  const now = Date.parse('2026-12-08T12:00:00Z');
+  const day = 24 * 3600 * 1000;
+  assert.equal(needsRenewal(now + 30 * day, now), false); // just issued
+  assert.equal(needsRenewal(now + 30 * day - 30 * 60 * 1000, now), false); // half an hour old
+  assert.equal(needsRenewal(now + 30 * day - 2 * 3600 * 1000, now), true); // two hours old
+  assert.equal(needsRenewal(now + 3 * day, now), true);
 });

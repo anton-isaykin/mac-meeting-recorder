@@ -196,11 +196,28 @@ export function frameSeconds(track: AacTrack, frames: number[]): number {
 }
 
 /**
- * Copies the frames out of the file as an ADTS stream (audio/aac). Consecutive frames are read in
- * one request each.
+ * AAC LC frames of digital silence (no spectral data, so they fit any sample rate), as the
+ * encoder writes them: a single channel element for mono, a channel pair element for stereo.
  */
-export async function readAdts(read: RangeReader, track: AacTrack, frames: number[]): Promise<Uint8Array> {
-  const total = frames.reduce((sum, i) => sum + 7 + track.sizes[i], 0);
+const SILENT_FRAMES: Record<number, Uint8Array> = {
+  1: Uint8Array.of(0x01, 0x18, 0x20, 0x07),
+  2: Uint8Array.of(0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c),
+};
+
+/** How many silent frames make `seconds` of audio, or null when there is no silent frame for this track. */
+export function silenceFrames(track: AacTrack, seconds: number): number | null {
+  if (track.objectType !== 2 || !SILENT_FRAMES[track.channels]) return null;
+  return Math.max(0, Math.ceil((seconds * track.sampleRate) / 1024));
+}
+
+/**
+ * Copies the frames out of the file as an ADTS stream (audio/aac), followed by `silence` silent
+ * frames (see silenceFrames). Consecutive frames are read in one request each.
+ */
+export async function readAdts(read: RangeReader, track: AacTrack, frames: number[], silence = 0): Promise<Uint8Array> {
+  const silent = silence > 0 ? SILENT_FRAMES[track.channels] : undefined;
+  if (silence > 0 && (!silent || track.objectType !== 2)) throw new Mp4Error('No silent frame for this audio format');
+  const total = frames.reduce((sum, i) => sum + 7 + track.sizes[i], 0) + (silent ? silence * (7 + silent.length) : 0);
   const out = new Uint8Array(total);
   let at = 0;
   let k = 0;
@@ -226,6 +243,11 @@ export async function readAdts(read: RangeReader, track: AacTrack, frames: numbe
       at += 7 + size;
     }
     k = end;
+  }
+  for (let j = 0; j < silence && silent; j++) {
+    out.set(adtsHeader(track, silent.length), at);
+    out.set(silent, at + 7);
+    at += 7 + silent.length;
   }
   return out;
 }

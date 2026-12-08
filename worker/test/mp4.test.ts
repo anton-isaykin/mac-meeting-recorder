@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { Mp4Error, adtsHeader, frameSeconds, framesInSpans, readAacTrack, readAdts } from '../src/mp4.ts';
+import { Mp4Error, adtsHeader, frameSeconds, framesInSpans, readAacTrack, readAdts, silenceFrames } from '../src/mp4.ts';
 
 // 2 seconds of speech, encoded by macOS like the app's recordings: AAC LC, 48 kHz, stereo.
 const file = new Uint8Array(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'short.m4a')));
@@ -55,6 +55,26 @@ test('copies frames into an ADTS stream, reading each run of frames at once', as
   }
   assert.equal(count, frames.length);
   assert.equal(at, adts.length);
+});
+
+test('pads a sample with silent frames', async () => {
+  const track = await readAacTrack(read, file.byteLength);
+  const frames = framesInSpans(track, [[0, 1]]);
+  const silence = silenceFrames(track, 2)!;
+  assert.equal(silence, Math.ceil((2 * 48000) / 1024));
+  const adts = await readAdts(read, track, frames, silence);
+  let at = 0;
+  let count = 0;
+  let last: Uint8Array = new Uint8Array();
+  while (at < adts.length) {
+    const length = ((adts[at + 3] & 0x03) << 11) | (adts[at + 4] << 3) | (adts[at + 5] >> 5);
+    last = adts.subarray(at + 7, at + length);
+    at += length;
+    count++;
+  }
+  assert.equal(count, frames.length + silence);
+  assert.deepEqual([...last], [0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]); // a stereo silent frame
+  assert.equal(silenceFrames({ ...track, channels: 6 }, 2), null);
 });
 
 test('ADTS header fields', () => {

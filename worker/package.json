@@ -3,18 +3,23 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler d1 migrations apply meeting-recordings --local && wrangler dev",
+    "build": "npm --prefix web run build",
+    "dev": "npm run build && wrangler d1 migrations apply meeting-recordings --local && wrangler dev",
     "migrate": "wrangler d1 migrations apply meeting-recordings --local",
     "types": "wrangler types",
-    "typecheck": "wrangler types && tsc --noEmit",
+    "typecheck": "wrangler types && tsc --noEmit && npm --prefix web run typecheck",
     "test": "node --test \"test/**/*.test.ts\"",
-    "deploy": "wrangler d1 migrations apply meeting-recordings --remote && wrangler deploy",
+    "deploy": "npm run build && wrangler d1 migrations apply meeting-recordings --remote && wrangler deploy",
     "migrate:remote": "wrangler d1 migrations apply meeting-recordings --remote",
-    "secrets": "wrangler secret bulk .dev.vars"
+    "secrets": "wrangler secret bulk .dev.vars",
+    "postinstall": "npm --prefix web install"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
     "wrangler": "^4.171.1"
+  },
+  "dependencies": {
+    "hono": "^5.0.0"
   }
 }

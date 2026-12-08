@@ -20,6 +20,14 @@
     }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "meeting-recorder" }],
+  // The browser interface (web/, built by `npm run build`). The worker runs first for every path,
+  // so the pages are only served after the sign-in check; it fetches them through ASSETS.
+  "assets": {
+    "directory": "./dist/web",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
   "vars": {
     // ElevenLabs speech-to-text model.
     "STT_MODEL": "scribe_v3",
