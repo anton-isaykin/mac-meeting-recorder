@@ -78,17 +78,12 @@ export async function meId(db: D1Database): Promise<string> {
   return created?.id ?? (await db.prepare('SELECT id FROM people WHERE is_me = 1').first<{ id: string }>())!.id;
 }
 
-/** The one person called `name` (by name or by an earlier alias), or null if none or several. */
+/** The one person called `name`, or null if none or several. */
 export async function findByName(db: D1Database, name: string, includeMe: boolean): Promise<string | null> {
   const key = nameKey(name);
   if (!key) return null;
   const { results } = await db
-    .prepare(
-      `SELECT id FROM people WHERE name_key = ?1 AND (?2 OR is_me = 0)
-       UNION
-       SELECT people.id FROM person_aliases JOIN people ON people.id = person_aliases.person_id
-       WHERE alias_key = ?1 AND (?2 OR people.is_me = 0)`,
-    )
+    .prepare('SELECT id FROM people WHERE name_key = ? AND (? OR is_me = 0)')
     .bind(key, includeMe ? 1 : 0)
     .all<{ id: string }>();
   return results.length === 1 ? results[0].id : null;
@@ -101,14 +96,6 @@ export async function createPerson(db: D1Database, name: string | null, source: 
     .bind(id, name, name ? nameKey(name) : null, name ? source : null)
     .run();
   return id;
-}
-
-export function aliasStatement(db: D1Database, personId: string, name: string | null): D1PreparedStatement | null {
-  const key = name ? nameKey(name) : '';
-  if (!key) return null;
-  return db
-    .prepare('INSERT INTO person_aliases (person_id, alias_key) VALUES (?, ?) ON CONFLICT DO NOTHING')
-    .bind(personId, key);
 }
 
 /**

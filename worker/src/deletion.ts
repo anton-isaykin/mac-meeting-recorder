@@ -53,7 +53,6 @@ export async function deletePerson(env: AppEnv, personId: string) {
       `UPDATE recording_speakers SET person_id = NULL, match = CASE WHEN match = 'minor' THEN 'minor' ELSE 'unknown' END
        WHERE person_id = ?`,
     ).bind(personId),
-    env.DB.prepare('DELETE FROM person_aliases WHERE person_id = ?').bind(personId),
     env.DB.prepare('DELETE FROM people WHERE id = ?').bind(personId),
   ]);
   await refreshTranscripts(env, recordings);

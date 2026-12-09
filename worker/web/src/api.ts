@@ -61,7 +61,6 @@ export interface Person {
   displayName: string;
   isMe: boolean;
   nameSource: string | null;
-  aliases: string | null;
   recordings: number;
   lastHeard: string | null;
   voices: Voice[];

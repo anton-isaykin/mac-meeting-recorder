@@ -78,10 +78,10 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | `POST /api/recordings/:id/rebuild` | links the voices again from the stored transcript (free) |
 | `GET /api/recordings/:id/speakers/:label/sample` | the audio of one voice where it speaks alone (`audio/aac`) |
 | `PUT /api/recordings/:id/speakers/:label` | `{"personId": "per_…"}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. An unknown voice (`speaker_N`) is registered in the speaker library (see below) |
-| `GET /api/people` | everyone heard so far: id, name, aliases, ElevenLabs profiles, number of recordings |
+| `GET /api/people` | everyone heard so far: id, name, ElevenLabs profiles, number of recordings |
 | `PATCH /api/people/:id` | `{"name": "Maria Ivanova"}`: rename |
 | `DELETE /api/people/:id` | deletes the person and their speaker library profiles; their voices in recordings become unnamed again (naming one registers it anew). Not for yourself |
-| `POST /api/people/:id/merge` | `{"into": "per_…"}`: this person is the same as that one (voices, profiles and aliases move there) |
+| `POST /api/people/:id/merge` | `{"into": "per_…"}`: this person is the same as that one (voices and profiles move there) |
 | `GET /api/voices` | voices of recordings that are not in the speaker library, and every library profile with its person |
 | `PUT /api/profiles/:voiceId` | `{"personId": "per_…"}` or `{"name": "..."}`: whose voice a library profile is (several profiles may belong to one person) |
 | `GET /api/profiles/:voiceId/sample` | what a library profile sounds like (`audio/aac`): the sample it was registered from, or, for an older profile or one made on the website, the voice cut again from a recording where ElevenLabs recognized it (header `x-sample`) |
