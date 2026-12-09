@@ -8,7 +8,7 @@ import { PersonPicker } from '@/components/PersonPicker';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { MATCH_HINTS, MATCH_LABELS, duration, shortError, whenAbsolute } from '@/lib/format';
+import { MATCH_HINTS, MATCH_LABELS, duration, money, shortError, whenAbsolute } from '@/lib/format';
 import { useData } from '@/lib/useData';
 import { cn } from '@/lib/utils';
 
@@ -52,7 +52,13 @@ export function RecordingPage() {
             subtitle={
               <>
                 <Time iso={data.startedAt} fallback={data.id} absolute />
-                {[data.app, duration(data.durationSeconds), data.language?.toUpperCase(), data.status === 'transcribed' ? null : data.status]
+                {[
+                  data.app,
+                  duration(data.durationSeconds),
+                  data.language?.toUpperCase(),
+                  data.transcriptionCostUsd === null ? null : `transcribed for ${money(data.transcriptionCostUsd)}`,
+                  data.status === 'transcribed' ? null : data.status,
+                ]
                   .filter(Boolean)
                   .map((part) => ` · ${part}`)
                   .join('')}

@@ -24,6 +24,8 @@ export interface RecordingSummary {
   status: string;
   error: string | null;
   language: string | null;
+  /** What transcribing it cost, in US dollars; null when unknown. */
+  transcriptionCostUsd: number | null;
   createdAt: string;
   voices: number;
   unknownVoices: number;
@@ -40,6 +42,8 @@ export interface RecordingDetail {
   status: string;
   error: string | null;
   language: string | null;
+  /** What transcribing it cost, in US dollars; null when unknown. */
+  transcriptionCostUsd: number | null;
   transcript: string | null;
   /** Turns of the dialogue; `start` is in seconds from the beginning of the recording. */
   dialogue: { label: string; name: string; text: string; start: number }[];

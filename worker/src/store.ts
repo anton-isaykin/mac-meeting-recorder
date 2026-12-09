@@ -26,6 +26,8 @@ export interface RecordingRow {
   language: string | null;
   transcription_id: string | null;
   transcript: string | null;
+  /** What transcribing it cost so far, in US dollars; null when unknown. */
+  transcription_cost_usd: number | null;
   /** The JSON the recording came with (the app's sidecar, or the upload form's fields). */
   metadata: string | null;
   updated_at: string;
@@ -282,6 +284,7 @@ export async function renderRecording(db: D1Database, recording: RecordingRow, o
     recording.app,
     recording.duration_seconds ? formatTimestamp(recording.duration_seconds) : null,
     recording.language,
+    recording.transcription_cost_usd === null ? null : `$${recording.transcription_cost_usd.toFixed(3)}`,
   ]
     .filter(Boolean)
     .join(' · ');

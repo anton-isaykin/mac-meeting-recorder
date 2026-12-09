@@ -6,7 +6,7 @@ import { ErrorNote, Muted, PageTitle, Time } from '@/components/common';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { duration, shortError } from '@/lib/format';
+import { duration, money, shortError } from '@/lib/format';
 import { useData } from '@/lib/useData';
 
 const inProgress = (r: RecordingSummary) => r.status === 'uploaded' || r.status === 'transcribing';
@@ -15,9 +15,11 @@ export function RecordingsPage() {
   // A recording being transcribed changes by itself: check again every 10 s until it is done.
   const { data, error } = useData(api.recordings, [], { pollMs: 10_000, poll: (list) => list.some(inProgress) });
   const navigate = useNavigate();
+  const costs = (data ?? []).map((r) => r.transcriptionCostUsd).filter((c) => c !== null);
+  const spent = costs.length ? `${money(costs.reduce((a, b) => a + b, 0))} spent on transcription` : null;
   return (
     <>
-      <PageTitle title="Recordings">
+      <PageTitle title="Recordings" subtitle={spent}>
         <Button asChild variant="outline" size="sm">
           <Link to="/upload">
             <Upload />
@@ -36,6 +38,7 @@ export function RecordingsPage() {
               <TableHead className="w-full">Call</TableHead>
               <TableHead className="hidden sm:table-cell">App</TableHead>
               <TableHead className="hidden text-right sm:table-cell">Length</TableHead>
+              <TableHead className="hidden text-right lg:table-cell">Cost</TableHead>
               <TableHead className="hidden md:table-cell">People</TableHead>
               <TableHead>Status</TableHead>
             </TableRow>
@@ -63,6 +66,9 @@ export function RecordingsPage() {
                   </TableCell>
                   <TableCell className="hidden sm:table-cell">{r.app}</TableCell>
                   <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(r.durationSeconds)}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums text-muted-foreground lg:table-cell" title="What transcribing it cost">
+                    {money(r.transcriptionCostUsd)}
+                  </TableCell>
                   <TableCell className="hidden max-w-56 truncate text-muted-foreground md:table-cell" title={r.error ?? r.people ?? undefined}>
                     {r.status === 'failed' && r.error ? shortError(r.error) : r.people}
                   </TableCell>

@@ -52,7 +52,13 @@ export function duration(seconds: number | null | undefined): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
 
-export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** "$0.12", or "$0.005" below a cent; empty when unknown. */
+export function money(usd: number | null | undefined): string {
+  if (usd === null || usd === undefined) return '';
+  return `$${usd.toFixed(usd < 0.01 ? 3 : 2)}`;
+}
+
+export const plural =(n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** How a voice of a recording was matched to its person. */
 export const MATCH_LABELS: Record<string, string> = {

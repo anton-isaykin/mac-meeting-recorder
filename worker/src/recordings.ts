@@ -274,8 +274,9 @@ async function transcribeRecording(
   console.log(`Transcribing ${id} (${(audio.size / 1_048_576).toFixed(1)} MB) with ElevenLabs ${model}...`);
 
   let stt: SttResponse;
+  let costUsd: number | null;
   try {
-    stt = await transcribe(env, audio, str(metadata.file) ?? `${id}.m4a`, audio.httpMetadata?.contentType);
+    ({ stt, costUsd } = await transcribe(env, audio, str(metadata.file) ?? `${id}.m4a`, audio.httpMetadata?.contentType));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const permanent = error instanceof SttError && error.permanent;
@@ -283,7 +284,10 @@ async function transcribeRecording(
     console.error(`Transcription of ${id} failed: ${message}`);
     throw new HttpError(permanent ? 422 : 502, message);
   }
-  console.log(`Transcribed ${id} in ${Math.round((Date.now() - started) / 1000)} s`);
+  const cost = costUsd === null ? 'cost unknown' : `$${costUsd.toFixed(4)}`;
+  console.log(`Transcribed ${id} in ${Math.round((Date.now() - started) / 1000)} s (${cost})`);
+  // Kept before anything else can fail: the money is spent either way.
+  if (costUsd !== null) await addTranscriptionCost(env, id, costUsd);
   await env.FILES.put(transcriptKey(recording.source_id), JSON.stringify(stt));
   await saveTranscript(env.DB, id, stt, levels, libraryNames(env));
   return transcriptResult(env, id, url, 'transcribed');
@@ -310,7 +314,7 @@ export async function transcriptResult(env: AppEnv, id: string, url: URL, status
 export async function listRecordings(env: AppEnv) {
   const { results } = await env.DB.prepare(
     `SELECT r.id, r.title, r.file, r.app, r.started_at AS startedAt, r.duration_seconds AS durationSeconds, r.status, r.error,
-            r.language, r.created_at AS createdAt,
+            r.language, r.transcription_cost_usd AS transcriptionCostUsd, r.created_at AS createdAt,
             (SELECT COUNT(*) FROM recording_speakers rs WHERE rs.recording_id = r.id AND rs.match != 'minor') AS voices,
             (SELECT COUNT(*) FROM recording_speakers rs WHERE rs.recording_id = r.id AND rs.match = 'unknown') AS unknownVoices,
             (SELECT GROUP_CONCAT(COALESCE(p.name, CASE WHEN p.is_me THEN 'Me' END), ', ')
@@ -344,6 +348,7 @@ export async function recordingDetail(env: AppEnv, id: string) {
     status: recording.status,
     error: recording.error,
     language: recording.language,
+    transcriptionCostUsd: recording.transcription_cost_usd,
     transcript: recording.transcript,
     dialogue,
     speakers: await speakersOf(env.DB, id),
@@ -383,6 +388,13 @@ export async function refreshTranscripts(env: AppEnv, ids: Iterable<string>): Pr
 export function libraryNames(env: AppEnv): LibraryNames {
   let names: Promise<Map<string, string>> | null = null;
   return () => (names ??= listLibrary(env));
+}
+
+/** Adds the price of one transcription; a recording transcribed again costs again. */
+async function addTranscriptionCost(env: AppEnv, id: string, usd: number): Promise<void> {
+  await env.DB.prepare('UPDATE recordings SET transcription_cost_usd = COALESCE(transcription_cost_usd, 0) + ? WHERE id = ?')
+    .bind(usd, id)
+    .run();
 }
 
 async function setStatus(env: AppEnv, id: string, status: string, error: string | null): Promise<void> {

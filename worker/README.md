@@ -47,8 +47,8 @@ Every list is a compact table, and times are shown in the time zone of the brows
 them (the tooltip has the full date and zone).
 
 - **Recordings**: every call, with what still waits for you (voices to name, a failed
-  transcription). A recording being transcribed updates by itself.
-- **A recording**: its voices, each with a player for its solo speech and a field to name an unknown
+  transcription) and what transcribing it cost, plus the total. A recording being transcribed updates by itself.
+- **A recording**: what transcribing it cost, its voices, each with a player for its solo speech and a field to name an unknown
   one, and the transcript (`Name: words` per turn), which can be copied.
 - **Voices**: unknown voices of all recordings; naming one adds it to the ElevenLabs speaker library
   and updates the transcript. Below, people with a name here whose voice ElevenLabs does not know
@@ -174,7 +174,14 @@ transcription made on the ElevenLabs website, but not from one made through the 
 | `STT_MODEL` | `scribe_v3` | ElevenLabs model |
 | `STT_LANGUAGE` | empty (detect) | ISO language code of the calls |
 | `STT_SECONDARY_LANGUAGES` | empty | other languages that occur, comma-separated (`en,ru`) |
-| `STT_KEYTERMS` | empty | names and terms to recognize better, comma-separated |
+| `STT_KEYTERMS` | empty | names and terms to recognize better, comma-separated (up to 1000, each at most 50 characters and 5 words; ElevenLabs charges about 20% more for a transcription with them) |
+
+Transcripts are requested with `no_verbatim=true`: no filler words, false starts or disfluencies.
+
+The cost of every transcription is kept with the recording (`transcription_cost_usd`, summed when it
+is transcribed again). ElevenLabs reports it in the `fiat-cost-before-overages` and `fiat-currency`
+response headers, which are not in its API reference. Recordings transcribed before the cost was kept
+have none.
 
 Secrets, locally in `.dev.vars` (see `.dev.vars.example`) and on Cloudflare as worker secrets with
 the same names (`npm run secrets` uploads `.dev.vars`):

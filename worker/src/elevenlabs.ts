@@ -10,12 +10,17 @@ export const LIBRARY_SAMPLE_MAX_SECONDS = 60;
 
 /** A failed transcription. `permanent` means retrying the same audio will not help. */
 export class SttError extends Error {
-  constructor(
-    message: string,
-    readonly permanent: boolean,
-  ) {
+  readonly permanent: boolean;
+  constructor(message: string, permanent: boolean) {
     super(message);
+    this.permanent = permanent;
   }
+}
+
+/** A finished transcription and what it cost, in US dollars (null when ElevenLabs did not say). */
+export interface Transcription {
+  stt: SttResponse;
+  costUsd: number | null;
 }
 
 /**
@@ -23,7 +28,7 @@ export class SttError extends Error {
  * against the workspace speaker library.
  * The audio is streamed from R2 into the multipart body, so long calls never sit in memory.
  */
-export async function transcribe(env: Env, audio: R2ObjectBody, filename: string, contentType = 'audio/mp4'): Promise<SttResponse> {
+export async function transcribe(env: Env, audio: R2ObjectBody, filename: string, contentType = 'audio/mp4'): Promise<Transcription> {
   const key = apiKey(env);
   const fields = requestFields(env);
   const boundary = `----MeetingRecorder${crypto.randomUUID().replaceAll('-', '')}`;
@@ -76,7 +81,18 @@ export async function transcribe(env: Env, audio: R2ObjectBody, filename: string
   if (!Array.isArray(result.words)) {
     throw new SttError('ElevenLabs returned a transcript without words', false);
   }
-  return result;
+  return { stt: result, costUsd: costUsd(response.headers) };
+}
+
+/**
+ * The price of a request. ElevenLabs reports it in response headers that are not in its API
+ * reference: `fiat-cost-before-overages` (e.g. "0.005096") and `fiat-currency` ("usd").
+ */
+export function costUsd(headers: Headers): number | null {
+  const currency = headers.get('fiat-currency');
+  if (currency && currency.toLowerCase() !== 'usd') return null;
+  const cost = Number.parseFloat(headers.get('fiat-cost-before-overages') ?? '');
+  return Number.isFinite(cost) && cost >= 0 ? cost : null;
 }
 
 function requestFields(env: Env): [string, string][] {
@@ -125,11 +141,10 @@ export async function removeFromLibrary(env: Env, speakerId: string): Promise<vo
 
 /** A speaker library request that failed; `status` is the HTTP status from ElevenLabs (0: unreachable). */
 export class LibraryError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
+  readonly status: number;
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
   }
 }
 
