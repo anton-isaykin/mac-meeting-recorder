@@ -1,14 +1,17 @@
 import Foundation
 
 /// User settings, stored as JSON in ~/Library/Application Support/MeetingRecorder/config.json.
-/// Missing keys fall back to defaults, so the file can be edited by hand safely.
+/// The file holds only what differs from the defaults: a missing key means the default, so a
+/// default that changes in a later version takes effect unless you set the value yourself.
 struct AppConfig: Codable, Equatable {
     /// Where finished recordings go. `~` is expanded.
     var recordingsFolder: String
     /// Recordings of calls shorter than this are deleted (voice messages, mic tests).
     var minimumCallSeconds: Double
-    /// How long to keep recording after the call app releases the microphone.
-    /// If the microphone comes back within this window, the same recording continues.
+    /// How long to wait after the call app releases the microphone before the call counts as over.
+    /// If the same call takes the microphone back within this window, its recording continues
+    /// (a microphone that only blinks, e.g. when the call app switches devices). Another call that
+    /// starts within the window still becomes a recording of its own: see `CallRecorder`.
     var micReleaseGraceSeconds: Double
     /// Audio kept after the moment the microphone was released; the rest of the grace window is trimmed.
     var tailAfterMicReleaseSeconds: Double
@@ -37,7 +40,7 @@ struct AppConfig: Codable, Equatable {
     static let defaults = AppConfig(
         recordingsFolder: "~/CallRecordings",
         minimumCallSeconds: 30,
-        micReleaseGraceSeconds: 60,
+        micReleaseGraceSeconds: 20,
         tailAfterMicReleaseSeconds: 5,
         ignoredBundleIDs: [
             "app.spokenly",                    // Spokenly (dictation)
@@ -147,10 +150,13 @@ final class ConfigStore {
     }
 
     private func save(_ newConfig: AppConfig) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         do {
-            let data = try encoder.encode(newConfig)
+            // Only what differs from the defaults goes into the file.
+            let plain = JSONEncoder()
+            var values = try JSONSerialization.jsonObject(with: plain.encode(newConfig)) as? [String: NSObject] ?? [:]
+            let defaults = try JSONSerialization.jsonObject(with: plain.encode(AppConfig.defaults)) as? [String: NSObject] ?? [:]
+            for (key, value) in defaults where values[key] == value { values[key] = nil }
+            let data = try JSONSerialization.data(withJSONObject: values, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             try data.write(to: Paths.configFile, options: .atomic)
             config = newConfig
             lastModified = modificationDate()

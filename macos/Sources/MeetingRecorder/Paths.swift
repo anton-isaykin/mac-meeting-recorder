@@ -10,15 +10,11 @@ enum Paths {
     /// Recordings waiting to be sent to the transcription worker.
     static let uploads = appSupport.appendingPathComponent("uploads", isDirectory: true)
 
-    /// Raw tracks of recordings that are still running (or were interrupted by a crash).
-    static func inProgress(root: URL) -> URL {
-        root.appendingPathComponent(".inprogress", isDirectory: true)
-    }
-
+    /// Raw tracks of recordings that are still running (or were interrupted by a crash), one
+    /// directory per session. Kept out of the recordings folder, which holds finished files only.
+    static let sessions = appSupport.appendingPathComponent("sessions", isDirectory: true)
     /// Raw tracks that could not be converted; kept so no audio is ever lost silently.
-    static func failed(root: URL) -> URL {
-        root.appendingPathComponent(".failed", isDirectory: true)
-    }
+    static let failedSessions = appSupport.appendingPathComponent("failed-sessions", isDirectory: true)
 }
 
 enum AppInfo {

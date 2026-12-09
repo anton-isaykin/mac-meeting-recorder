@@ -1,13 +1,14 @@
-// Times are shown in the viewer's own time zone (the browser's), whatever zone the recording
-// laptop was in: the API sends ISO times with an offset or in UTC.
+// A call's time is shown on the viewer's own clock (the browser's zone), wherever the call was
+// recorded: a call made yesterday reads "Yesterday", whatever side of the globe you are on now. The
+// API sends the start with the UTC offset of the place it was recorded in
+// ("2026-12-07T15:02:41-05:00"); `whereRecorded` reads that clock, for the tooltip.
 
-const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const timeOnly = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: zone });
-const thisYear = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: zone });
-const otherYear = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: zone });
-const absolute = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: zone });
-const full = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'long', timeZone: zone });
-const dayKey = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: zone });
+const timeOnly = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
+const thisYear = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+const otherYear = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+const absolute = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const dayKey = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' });
+const recordedClock = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
 
 export function parseTime(iso: string | null | undefined): Date | null {
   if (!iso) return null;
@@ -15,12 +16,12 @@ export function parseTime(iso: string | null | undefined): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-/** "Today 14:20", "Yesterday 09:05", "7 Dec 22:34", "7 Dec 2025 22:34", in the viewer's time zone. */
+/** "Today 14:20", "Yesterday 09:05", "7 Dec 22:34", "7 Dec 2025 22:34", on the viewer's clock. */
 export function when(iso: string | null | undefined, fallback = ''): string {
   const date = parseTime(iso);
   if (!date) return iso || fallback;
   const now = new Date();
-  // The browser's zone is `zone`, so local calendar arithmetic gives yesterday even across DST changes.
+  // Local calendar arithmetic gives yesterday even across DST changes.
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
   const day = dayKey.format(date);
   const time = timeOnly.format(date);
@@ -30,16 +31,25 @@ export function when(iso: string | null | undefined, fallback = ''): string {
   return `${(sameYear ? thisYear : otherYear).format(date)} ${time}`;
 }
 
-/** "Mon 8 Dec 2026, 15:00", for headings that must not go stale. */
+/** "Mon 8 Dec 2026, 15:00" on the viewer's clock, for headings that must not go stale. */
 export function whenAbsolute(iso: string | null | undefined, fallback = ''): string {
   const date = parseTime(iso);
   return date ? `${absolute.format(date)}, ${timeOnly.format(date)}` : iso || fallback;
 }
 
-/** The full date, time and time zone, for a tooltip. */
-export function fullTime(iso: string | null | undefined): string {
+/**
+ * The clock of the place the call was recorded in, read from the offset in the time itself:
+ * "Mon 7 Dec 2026, 15:02 (UTC−5)". Empty when the time carries no offset.
+ */
+export function whereRecorded(iso: string | null | undefined): string {
   const date = parseTime(iso);
-  return date ? full.format(date) : '';
+  const match = iso ? /(Z|([+-])(\d{2}):?(\d{2}))$/i.exec(iso) : null;
+  if (!date || !match) return '';
+  const minutes = match[2] ? (match[2] === '-' ? -1 : 1) * (Number(match[3]) * 60 + Number(match[4])) : 0;
+  const abs = Math.abs(minutes);
+  const rest = abs % 60 ? `:${String(abs % 60).padStart(2, '0')}` : '';
+  const zone = `UTC${minutes < 0 ? '−' : '+'}${Math.floor(abs / 60)}${rest}`;
+  return `${recordedClock.format(new Date(date.getTime() + minutes * 60_000))} (${zone})`;
 }
 
 /** "1:02:03" or "2:03"; empty when unknown. */

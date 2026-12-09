@@ -5,7 +5,13 @@ import Foundation
 ///
 /// The call is over when the call app has released the microphone and, unless it is a browser,
 /// stopped playing audio (some apps release the microphone while you are muted), and neither
-/// came back within the grace window. Must be used from the main thread.
+/// came back within the grace window.
+///
+/// When the microphone does come back within the window, it is the same call only if it looks
+/// like one: another app taking the microphone is another call at once, and so is the same app
+/// showing another call's name than before the pause (`RecordingSession.micReacquired`). The
+/// session then goes on, and the call that ended is saved right away as its own recording.
+/// Must be used from the main thread.
 final class CallRecorder {
     var onChange: (() -> Void)?
 
@@ -49,12 +55,9 @@ final class CallRecorder {
         if calls.isEmpty { suppressUntilMicFree = false }
 
         if let session {
+            if !session.manual, micReleasedAt != nil, !calls.isEmpty { micReacquired(session, by: calls) }
             session.update(calls: calls)
-            guard !session.manual else { return }
-            if !calls.isEmpty {
-                if micReleasedAt != nil { micReacquired() }
-                return
-            }
+            guard !session.manual, calls.isEmpty else { return }
             let now = Date()
             if micReleasedAt == nil { micReleased(at: now) }
             trackCallAudio(session, playingApps: activity.playingApps, now: now)
@@ -152,9 +155,9 @@ final class CallRecorder {
 
     /// Converts recordings interrupted by a crash, reboot or quit. Call before monitoring starts.
     func recoverLeftovers() {
-        for dir in Finalizer.leftovers(root: config.recordingsURL) {
+        for dir in Finalizer.leftovers() {
             Log.info("Recovering unfinished recording \(dir.lastPathComponent)")
-            enqueueFinalize(dir: dir, recovered: true)
+            runFinalize(dir: dir, info: nil, sessionEnded: true)
         }
     }
 
@@ -164,12 +167,20 @@ final class CallRecorder {
         let root = config.recordingsURL
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            if let freeGB = DiskSpace.availableGB(at: root), freeGB < config.minimumFreeDiskGB {
+            try FileManager.default.createDirectory(at: Paths.sessions, withIntermediateDirectories: true)
+            // The raw tracks and the finished file may be on different disks.
+            let free = [root, Paths.sessions].compactMap { DiskSpace.availableGB(at: $0) }.min()
+            if let freeGB = free, freeGB < config.minimumFreeDiskGB {
                 suppressUntilMicFree = true
                 fail(String(format: "Not recording: only %.1f GB free on disk", freeGB))
                 return
             }
-            let newSession = try RecordingSession(root: root, trigger: trigger, manual: manual)
+            let newSession = try RecordingSession(trigger: trigger, manual: manual)
+            newSession.onNextCall = { [weak self, weak newSession] in
+                guard let self, let newSession else { return }
+                self.saveEndedCalls(of: newSession)
+                self.onChange?()
+            }
             session = newSession
             resetCallEnd()
             lastError = nil
@@ -192,10 +203,30 @@ final class CallRecorder {
         onChange?()
     }
 
-    private func micReacquired() {
+    private func micReacquired(_ session: RecordingSession, by calls: [MicUser]) {
+        let now = Date()
+        let endedAt = lastCallActivity ?? micReleasedAt ?? now
         resetCallEnd()
-        session?.micReacquired()
+        if calls.contains(where: { session.callAppIDs.contains($0.preferredBundleID) }) {
+            session.micReacquired(pausedAt: endedAt)
+        } else {
+            // Another app took the microphone: another call. Its start is announced like any other.
+            session.beginNextCall(endedAt: endedAt, startedAt: now, trigger: calls[0])
+            Notifier.shared.post(title: "Recording \(session.displayName)",
+                                 body: "Microphone and system audio are being recorded.")
+        }
         onChange?()
+    }
+
+    /// A call of the session ended while the session goes on: saves it now. A few seconds late, so
+    /// that the tail kept after the call is on the disk.
+    private func saveEndedCalls(of session: RecordingSession) {
+        let delay = config.tailAfterMicReleaseSeconds + 2
+        savingCount += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            self.savingCount -= 1
+            self.runFinalize(dir: session.dir, info: session.snapshot, sessionEnded: false)
+        }
     }
 
     private func resetCallEnd() {
@@ -221,25 +252,25 @@ final class CallRecorder {
             }
         } else {
             savingCount += 1
-            session.stop { [weak self] dir in self?.runFinalize(dir: dir, recovered: false) }
+            session.stop { [weak self] dir in
+                self?.savingCount -= 1
+                self?.runFinalize(dir: dir, info: nil, sessionEnded: true)
+            }
         }
         onChange?()
     }
 
-    private func enqueueFinalize(dir: URL, recovered: Bool) {
+    /// Saves the calls of a session that have ended: all of them once the session is over.
+    /// `info` is the session as it is now while it still runs; nil reads session.json.
+    private func runFinalize(dir: URL, info: SessionInfo?, sessionEnded: Bool) {
+        let config = self.config
         savingCount += 1
         onChange?()
-        runFinalize(dir: dir, recovered: recovered)
-    }
-
-    /// Expects `savingCount` to be incremented already.
-    private func runFinalize(dir: URL, recovered: Bool) {
-        let config = self.config
         finalizeQueue.async {
-            let outcome = Finalizer.finalize(dir: dir, config: config, recovered: recovered)
+            let outcomes = Finalizer.finalize(dir: dir, info: info, config: config, sessionEnded: sessionEnded)
             DispatchQueue.main.async {
                 self.savingCount -= 1
-                self.report(outcome)
+                outcomes.forEach(self.report)
                 self.onChange?()
             }
         }
@@ -247,13 +278,13 @@ final class CallRecorder {
 
     private func report(_ outcome: FinalizeOutcome) {
         switch outcome {
-        case let .saved(url, info, seconds):
-            lastSavedURL = url
-            Log.info("Saved \(url.path) (\(Format.duration(seconds)))")
-            Transcriber.shared.enqueue(audio: url, id: info.id)
+        case let .saved(recording):
+            lastSavedURL = recording.url
+            Log.info("Saved \(recording.url.path) (\(Format.duration(recording.seconds)))")
+            Transcriber.shared.enqueue(recording)
             Notifier.shared.post(title: "Recording saved",
-                                 body: "\(info.triggerApp ?? "Recording") · \(Format.duration(seconds))",
-                                 fileURL: url)
+                                 body: "\(recording.title ?? recording.app) · \(Format.duration(recording.seconds))",
+                                 fileURL: recording.url)
         case let .discarded(reason):
             Log.info("Recording discarded: \(reason)")
         case let .failed(reason):
@@ -266,7 +297,8 @@ final class CallRecorder {
         diskTimer?.invalidate()
         diskTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             guard let self, self.session != nil,
-                  let freeGB = DiskSpace.availableGB(at: self.config.recordingsURL), freeGB < 0.5 else { return }
+                  let freeGB = [self.config.recordingsURL, Paths.sessions].compactMap({ DiskSpace.availableGB(at: $0) }).min(),
+                  freeGB < 0.5 else { return }
             self.fail(String(format: "Recording stopped: only %.1f GB free on disk", freeGB))
             self.suppressUntilMicFree = true
             self.finish(discard: false)

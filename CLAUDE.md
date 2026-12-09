@@ -13,6 +13,10 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
 - `Package.swift`: SwiftPM executable target. No Xcode project; `macos/Makefile` assembles the `.app`.
 - `Resources/Info.plist`: bundle ID `dev.local.MeetingRecorder`, `LSUIElement`, usage strings
   (`NSMicrophoneUsageDescription`, `NSAudioCaptureUsageDescription`).
+- `Resources/AppIcon.icon`: the app icon, an Icon Composer document (`icon.json` plus SVG layers: a white cassette
+  on a red gradient; macOS renders the glass, dark and tinted looks from it). `make build` compiles it with Xcode's
+  `actool` into `Assets.car` and `AppIcon.icns` (`CFBundleIconName`/`CFBundleIconFile`). Preview a look with Icon
+  Composer's `ictool <doc> --export-image --platform macOS --rendition Default|Dark|ClearLight …`.
 - `Resources/MeetingRecorder.entitlements`: hardened runtime needs `com.apple.security.device.audio-input`.
 - `Resources/dev.local.MeetingRecorder.agent.plist`: the launchd agent, copied into
   `Contents/Library/LaunchAgents/` and registered via `SMAppService.agent`.
@@ -30,26 +34,30 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
     on mute). Also manual
     commands, finalize queue, crash recovery.
   - `RecordingSession.swift`: one recording. It owns the mic `DeviceCapture`, which follows the call app's input
-    device, and the system `DeviceCapture` on a `SystemAudioTap`. It also keeps `session.json`.
+    device, and the system `DeviceCapture` on a `SystemAudioTap`. It also keeps `session.json`: the session's calls
+    (`SessionInfo.calls`; usually one, see "Consecutive calls" below).
   - `DeviceCapture.swift`: an IOProc on any device; it downmixes to mono and passes on the host time.
   - `SystemAudioTap.swift`: `CATapDescription(monoGlobalTapButExcludeProcesses:)` plus a **tap-only**
     private aggregate device (deliberately without a sub-device, so Bluetooth headsets are not switched to HFP).
   - `TrackWriter.swift`: raw s16le mono 48 kHz. It aligns every buffer to the session timeline by host
     time: gaps are padded with silence, overlaps dropped, with a 40 ms tolerance.
-  - `Finalizer.swift`: raw tracks become a stereo AAC `.m4a` plus a `.json` sidecar. It trims after the
-    mic release, discards calls shorter than the minimum, and parks a session in `.failed` after 3 crashed attempts.
+  - `Finalizer.swift`: raw tracks become one stereo AAC `.m4a` per call, named `<start> <UTC offset> <app> - <title>.m4a` (`2026-12-07 22-34-52 +0100 Zoom - Weekly sync.m4a`; no
+    sidecar: the name is all a recording carries, `Finalizer.parse(fileName:)` reads it back). It trims after the
+    mic release, discards calls shorter than the minimum and automatic recordings with no other side (under 3 s of sound in the system track: dictation, not a call), marks a saved call with a `saved-<n>` file in the session
+    directory, and parks a session in `failed-sessions` after 3 crashed attempts.
   - `CallTitle.swift`: the call's name from the call app's windows through the Accessibility API (Zoom: the
     leftmost button of the "Zoom Meeting" window's top bar, its window title being generic; Meet: "Meet - <name>"
     tab titles; Teams, Slack huddles). `RecordingSession` reads it every 10 s while the call holds the mic, on its
-    own queue (AX calls are IPC with a 1 s timeout), and it goes into the sidecar as `title`.
+    own queue (AX calls are IPC with a 1 s timeout). `CallTitle.Reading.key` (the name, or the Meet code) tells one
+    call from another in the same app.
   - `Permissions.swift`: mic (AVCaptureDevice), system audio (private TCC `kTCCServiceAudioCapture`
     via dlopen), notifications.
   - `Support.swift`: disk space, flock single instance, main-thread watchdog, Core Audio device-change
     notifications, the distributed-notification command channel.
   - `Transcriber.swift`: after a recording is saved, a job file goes to Application Support/uploads; a
-    serial queue sends one `POST /recording` (multipart: the sidecar, `ChannelLevels` (dBFS per
+    serial queue sends one `POST /recording` (multipart: `metadata` = id, start, app, title, length; `ChannelLevels` (dBFS per
     100 ms for both channels, decoded from the `.m4a`), then the `.m4a` last). Unreachable server: jobs wait, probed every
-    minute, logged once. Other failures: backoff, give up after 12 into `uploads/failed/`.
+    minute, logged once. Other failures: backoff, give up after 12 into `uploads/failed/`. The worker answers as soon as it has the file; the job is done then.
   - `CLI.swift`: `--diagnose`, `--command`, `--transcribe <file>`, agent registration.
 
 ## Build, install, debug
@@ -58,7 +66,9 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
 - `make install`: stop, copy to `~/Applications`, `open`. The manual launch registers the agent and runs `launchctl kickstart`.
 - `make logs`, `make status`, `make diagnose`, `make record-start` / `make record-stop`.
 - Log file: `~/Library/Logs/MeetingRecorder/MeetingRecorder.log`. Config:
-  `~/Library/Application Support/MeetingRecorder/config.json`. Recordings: `~/CallRecordings`.
+  `~/Library/Application Support/MeetingRecorder/config.json` (only the keys that differ from `AppConfig.defaults`).
+  Recordings: `~/CallRecordings` (finished `.m4a` files only). Raw tracks of running or interrupted sessions:
+  Application Support `sessions/<id>/`.
 - Running the binary from a terminal makes the terminal the "responsible" app for privacy prompts.
   Test real capture through the installed app: `make install`, then `make record-start` / `record-stop`.
 
@@ -75,26 +85,36 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   is under `/api`; any other GET is the interface from the `ASSETS` binding (single-page app). The interface
   is `web/` (its own package: React, react-router, Tailwind v4, shadcn/ui components in `web/src/components/ui`),
   built by Vite into `dist/web` (gitignored; `npm run build`, run by `dev` and `deploy`).
-- Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings with the whole dialogue as one text in
-  `transcript`, recording_speakers, voices = ElevenLabs speaker library profiles; schema in `migrations/`, applied by
-  `npm run dev`), R2 `FILES` (audio, levels, raw ElevenLabs transcripts, relabeled when a voice is named). Local state: `.wrangler/state/`.
+- Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings, recording_speakers, voices = ElevenLabs speaker library profiles; the schema is the single
+  `migrations/0001_schema.sql`, which starts from nothing; applied by `npm run dev`), R2 `FILES`
+  (`recordings/<rec id>/audio`, `recordings/<rec id>/levels.json`, `recordings/<rec id>/transcript.json`, `voices/<voice id>.aac`). Local state: `.wrangler/state/`.
+- The transcript has one copy, in R2, not in D1: `recordings/<rec id>/transcript.json`, every word as
+  `[voice label, start, end, text]` (a sound event has label `null`), without names. It is never rewritten; reading
+  builds the dialogue from it with the current names (`dialogueOf` in `src/store.ts`: plain `Name: words` text for
+  reading and indexing, turns with starts for the player). The word timings are kept so that a voice's sample
+  (`sampleSpans`) is worked out whenever it is needed, without paying for another transcription. A voice keeps its
+  transcript label; its library profile is `recording_speakers.voice_id`.
+- Naming a voice (`assignSpeaker` in `src/voices.ts`): no profile → registered from its sample; a profile made from
+  this very voice and now said to be someone else → the profile moves to that person (`linkProfile`); a profile from
+  elsewhere said to be wrong → the voice leaves it and is registered anew. A new name typed for the mic voice while
+  "Me" is unnamed names "Me".
 - Ids (`src/ids.ts`): `<kind>_<Unix seconds in base62><4 random base62>`, e.g. `rec_1xagMG9f3J`; kinds `rec`
   (recordings), `per` (people), `voi` (voice profiles registered here; older or website-made profiles keep
-  their ElevenLabs speaker ids). A recording keeps the app's own id as `source_id`: uploads are matched by it
-  and the R2 files are named after it (`audio/<source_id>.m4a`, `levels/…`, `transcripts/…`).
+  their ElevenLabs speaker ids). A recording keeps the app's own id (the call's start in UTC, `20261207T213452Z`) as `source_id`: uploads are
+  matched by it. A browser upload has none; it gets its `rec_` id when the upload starts.
 - Recordings have a `title` (the call's name: from the app, the upload form, or edited in the interface; an edited
   one survives a re-upload, `title_edited`). `GET /api/recordings/:id/audio` serves the whole file with Range support. `src/deletion.ts` deletes
   recordings (rows and R2 files) and people (with their library profiles). A profile's registered sample is kept in
-  R2 as `samples/<voice id>.aac` (ElevenLabs cannot return it); older profiles are cut again from a recording.
+  R2 as `voices/<voice id>.aac` (ElevenLabs cannot return it); a website-made profile is cut from a recording.
 - `src/recordings.ts`: upload (the app's `POST /recording`, and the browser form's R2 multipart upload under
-  `/api/uploads`, `.m4a`/`.mp4`/`.mov` only), transcription, reading recordings. Every recording must carry when the
-  call started (`started_at`, ISO 8601 with a zone; `src/time.ts`); it is stored in UTC. The app fills it from the
-  sidecar, else the session id or file name (`Transcriber.callStart`). `src/voices.ts`: naming voices, registering
+  `/api/uploads`, `.m4a`/`.qta` (Voice Memos on a Mac)/`.mp4`/`.mov` only), transcription, reading recordings. Transcription runs in the background: the endpoints set `status = transcribing` and start the Workflow `TranscribeWorkflow` (`src/workflow.ts`, binding `TRANSCRIBE`), which calls `transcribeNow` (3 attempts) and ends in `transcribed` or `failed`; nobody waits on an open request. Every recording must carry when the
+  call started (`started_at`, ISO 8601 with a zone; `src/time.ts`); it is stored in UTC plus `utc_offset_minutes` (the clock of the place the call was recorded in), and the API answers it on that clock (`2026-12-07T22:34:52+01:00`). The app keeps the offset with the call from its start (`SessionInfo.Call.utcOffsetSeconds`: saving or sending may happen later, in another zone) and sends it from the
+  upload job (`Transcriber.Job`); for a file picked by hand, from its name (`Transcriber.job(for:)`). `src/voices.ts`: naming voices, registering
   samples in the speaker library, linking and deleting library profiles. `src/people.ts`: people. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
   `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the
   `POST /recording` body (the audio part must be last; it goes to R2 without being buffered). `src/store.ts`: D1,
   linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
-  the channel levels, the voice sample: one window of up to a minute from the cleanest monologue, relabeling). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
+  the channel levels, the voice sample: one window of up to a minute from the cleanest monologue, the stored turns). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
   without decoding (Workers have no ffmpeg). Both unit-tested with `node --test` (`npm test`). Short samples
   are padded with silent AAC frames (mono/stereo) to pass the library's 10-second minimum.
 - Secrets (`ELEVENLABS_API_KEY`, `INGEST_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
@@ -120,6 +140,11 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   Opening a Bluetooth mic forces the headset into low-quality call mode. The one exception: when the call
   app's device is invisible to us (a private voice-processing device), `CA.fallbackInputDevice()` picks the
   default input, but a built-in mic instead of a Bluetooth one.
+- Consecutive calls: one session (one pair of raw tracks) can hold several calls. When the microphone comes back
+  within the grace window (`micReleaseGraceSeconds`, 20 s), `CallRecorder.micReacquired` decides: another app is
+  another call at once; the same app is the same call unless `CallTitle` then shows another key than before the
+  pause (watched for 45 s), in which case the pause becomes the border, retroactively (`RecordingSession.beginNextCall`).
+  The ended call is saved while the session goes on (`Finalizer.finalize(sessionEnded: false)`).
 - Raw tracks must stay crash-proof (headerless PCM, written every 0.5 s, fsynced every 5 s). Do not switch them to a
   container that needs finalizing (m4a/caf with a trailing index) without a recovery path.
 - Both tracks share one timeline (`t0` host time). Anything that adds or removes samples must go

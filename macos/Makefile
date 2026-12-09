@@ -16,7 +16,7 @@ LOG_FILE      := $(HOME)/Library/Logs/$(APP_NAME)/$(APP_NAME).log
 
 all: build
 
-## Compile, assemble the .app bundle and sign it.
+## Compile, assemble the .app bundle and sign it. The icon (an Icon Composer document) needs Xcode's actool.
 build:
 	swift build -c $(CONFIG) --arch arm64
 	@set -e; \
@@ -26,6 +26,11 @@ build:
 	cp "$$BIN" "$(APP_BUNDLE)/Contents/MacOS/$(APP_NAME)"; \
 	cp Resources/Info.plist "$(APP_BUNDLE)/Contents/Info.plist"; \
 	cp "Resources/$(AGENT_LABEL).plist" "$(APP_BUNDLE)/Contents/Library/LaunchAgents/"; \
+	xcrun actool Resources/AppIcon.icon --compile "$(APP_BUNDLE)/Contents/Resources" \
+		--platform macosx --target-device mac --minimum-deployment-target 14.4 --app-icon AppIcon \
+		--output-partial-info-plist "$(BUILD_DIR)/AppIcon-Info.plist" \
+		--output-format human-readable-text --errors --warnings | grep -v -e "^/" -e "compilation-results" || true; \
+	test -s "$(APP_BUNDLE)/Contents/Resources/Assets.car" || { echo "actool did not compile the icon" >&2; exit 1; }; \
 	codesign --force --options runtime --timestamp=none \
 		--entitlements Resources/$(APP_NAME).entitlements \
 		--sign "$(SIGN_IDENTITY)" "$(APP_BUNDLE)"; \

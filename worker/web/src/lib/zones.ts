@@ -24,7 +24,29 @@ export const ZONES: ZoneOption[] = (() => {
 
 export const DEFAULT_ZONE = ZONES.some((z) => z.zone === browserZone) ? browserZone : 'Europe/Madrid';
 
-export const zoneLabel = (zone: string) => ZONES.find((z) => z.zone === zone)?.label ?? zone;
+export const zoneLabel = (zone: string) => ZONES.find((z) => z.zone === zone)?.label ?? fixedLabel(zone) ?? zone;
+
+/**
+ * The zone to type a time in when a file says which UTC offset its clock had at `ms`: the first
+ * listed zone with that offset then (the browser's first), or a zone of that fixed offset.
+ */
+export function zoneWithOffset(ms: number, offsetMinutes: number): ZoneOption {
+  const listed = [DEFAULT_ZONE, ...ZONES.map((z) => z.zone)].find((zone) => zone !== 'UTC' && offsetAt(ms, zone) === offsetMinutes * 60_000);
+  if (listed) return ZONES.find((z) => z.zone === listed)!;
+  if (offsetMinutes === 0) return ZONES.find((z) => z.zone === 'UTC')!;
+  const abs = Math.abs(offsetMinutes);
+  const two = (n: number) => String(n).padStart(2, '0');
+  // Whole hours have a name every browser knows (its sign is reversed: UTC+9 is "Etc/GMT-9").
+  const zone = abs % 60 === 0 ? `Etc/GMT${offsetMinutes > 0 ? '-' : '+'}${abs / 60}` : `${offsetMinutes < 0 ? '-' : '+'}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
+  return { zone, label: `${fixedLabel(zone)} (from the file)` };
+}
+
+function fixedLabel(zone: string): string | null {
+  const hours = /^Etc\/GMT([+-])(\d+)$/.exec(zone);
+  if (hours) return `UTC${hours[1] === '-' ? '+' : '−'}${hours[2]}`;
+  const exact = /^([+-])(\d{2}):(\d{2})$/.exec(zone);
+  return exact ? `UTC${exact[1] === '-' ? '−' : '+'}${Number(exact[2])}:${exact[3]}` : null;
+}
 
 const partsFormat = new Map<string, Intl.DateTimeFormat>();
 
@@ -84,8 +106,9 @@ export function offsetText(ms: number, zone: string): string {
   return `${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
 }
 
-/** An ISO time on the clock of `zone` with its offset, "2026-12-08T15:30:00+01:00". */
+/** An ISO time on the clock of `zone` with its offset, "2026-12-08T15:30:12+01:00". */
 export function zonedIso(ms: number, zone: string): string {
   const { date, time } = wallTime(ms, zone);
-  return `${date}T${time}:00${offsetText(ms, zone)}`;
+  const seconds = String(Math.floor(ms / 1000) % 60).padStart(2, '0');
+  return `${date}T${time}:${seconds}${offsetText(ms, zone)}`;
 }

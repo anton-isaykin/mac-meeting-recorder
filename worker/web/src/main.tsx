@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router';
 import { Layout } from '@/components/Layout';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { PeoplePage } from '@/pages/PeoplePage';
 import { RecordingPage } from '@/pages/RecordingPage';
 import { RecordingsPage } from '@/pages/RecordingsPage';
@@ -17,6 +18,7 @@ dark.addEventListener('change', applyTheme);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
+    <TooltipProvider>
     <BrowserRouter>
       <Routes>
         <Route element={<Layout />}>
@@ -28,5 +30,6 @@ createRoot(document.getElementById('root')!).render(
         </Route>
       </Routes>
     </BrowserRouter>
+    </TooltipProvider>
   </StrictMode>,
 );

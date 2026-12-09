@@ -55,13 +55,16 @@ export const ME_MIN_SHARE = 0.7;
 /** ...and it has at least this many mic-dominant windows. */
 export const ME_MIN_WINDOWS = 10;
 
-/** Groups consecutive words of one voice into utterances. */
+/**
+ * Groups consecutive words of one voice into utterances. Sound events ("(laughs)", "(typing)") are
+ * left out: they are not speech.
+ */
 export function buildUtterances(words: SttWord[]): Utterance[] {
   const out: Utterance[] = [];
   let current: Utterance | null = null;
   for (const word of words) {
-    if (word.type === 'spacing') {
-      if (current) current.text += word.text;
+    if (word.type !== 'word') {
+      if (current && word.type === 'spacing') current.text += word.text;
       continue;
     }
     const label: string = word.speaker_id ?? current?.label ?? 'unknown';
@@ -288,11 +291,6 @@ function choosePieces(pieces: SamplePiece[], maxSeconds: number): [number, numbe
   return chosen.sort((x, y) => x[0] - y[0]);
 }
 
-/** The transcript as if ElevenLabs had recognized voice `from` as library speaker `to`. */
-export function relabel(stt: SttResponse, from: string, to: string): SttResponse {
-  return { ...stt, words: stt.words.map((w) => (w.speaker_id === from ? { ...w, speaker_id: to } : w)) };
-}
-
 /** "1:02:03" or "02:03". */
 export function formatTimestamp(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -305,9 +303,54 @@ export function formatTimestamp(seconds: number): string {
 }
 
 /**
- * The dialogue as plain text, one "Name: words" line per utterance. No times: the voices are told
- * apart by name, and the word timings stay in the raw ElevenLabs transcript in R2.
+ * One word of a transcript as it is kept (R2, `recordings/<id>/transcript.json`): the voice's label,
+ * when the word starts and ends (seconds from the beginning of the recording) and its text with the
+ * spacing that follows it. A sound event ("(laughs)") has no voice: its label is null. The timings
+ * are what a voice sample is cut by, and what the player seeks by.
  */
+export type StoredWord = [label: string | null, start: number, end: number, text: string];
+
+const hundredths = (seconds: number) => Math.round(seconds * 100) / 100;
+
+/** The words of an ElevenLabs answer in the form that is kept. */
+export function toStoredWords(words: SttWord[]): StoredWord[] {
+  const out: StoredWord[] = [];
+  // Every word of a diarized transcript names its voice; one that does not goes with the voice before it.
+  let label = 'speaker_0';
+  let clock = 0;
+  for (const word of words) {
+    if (word.type === 'spacing') {
+      // The spacing goes to the last spoken word, also across a sound event in between.
+      const last = out.findLast((w) => w[0] !== null);
+      if (last && !/\s$/.test(last[3])) last[3] += word.text;
+      continue;
+    }
+    const start = word.start ?? clock;
+    const end = Math.max(word.end ?? start, start);
+    clock = end;
+    if (word.type === 'audio_event') {
+      out.push([null, hundredths(start), hundredths(end), word.text]);
+    } else {
+      label = word.speaker_id ?? label;
+      out.push([label, hundredths(start), hundredths(end), word.text]);
+    }
+  }
+  return out;
+}
+
+/** Kept words back in the form the functions here work on; anything malformed is left out. */
+export function fromStoredWords(value: unknown): SttWord[] {
+  if (!Array.isArray(value)) return [];
+  const out: SttWord[] = [];
+  for (const w of value) {
+    if (!Array.isArray(w) || typeof w[1] !== 'number' || typeof w[2] !== 'number' || typeof w[3] !== 'string') continue;
+    if (w[0] === null) out.push({ type: 'audio_event', text: w[3], start: w[1], end: w[2] });
+    else if (typeof w[0] === 'string') out.push({ type: 'word', text: w[3], start: w[1], end: w[2], speaker_id: w[0] });
+  }
+  return out;
+}
+
+/** The dialogue as plain text, one "Name: words" line per turn, and nothing else: no times, no ids. */
 export function formatDialogue(utterances: Utterance[], names: Map<string, string>): string {
   return utterances.map((u) => `${names.get(u.label) ?? u.label}: ${u.text}`).join('\n');
 }

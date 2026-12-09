@@ -1,9 +1,10 @@
 import type { SttResponse } from './dialogue.ts';
 
-const STT_URL = 'https://api.elevenlabs.io/v1/speech-to-text';
+/** `ELEVENLABS_URL` is the API's address; another one only when testing against a stand-in. */
+const sttUrl = (env: Env) => `${env.ELEVENLABS_URL.replace(/\/+$/, '')}/v1/speech-to-text`;
 // The speaker library is managed by these endpoints of the ElevenLabs website. They work with an API
 // key but are not in the public API reference, so they may change without notice.
-const SPEAKERS_URL = 'https://api.elevenlabs.io/v1/speech-to-text/speakers';
+const speakersUrl = (env: Env) => `${sttUrl(env)}/speakers`;
 /** The speaker library refuses samples of 10 seconds or less; the website asks for 10-60 seconds. */
 export const LIBRARY_SAMPLE_MIN_SECONDS = 10;
 export const LIBRARY_SAMPLE_MAX_SECONDS = 60;
@@ -57,7 +58,7 @@ export async function transcribe(env: Env, audio: R2ObjectBody, filename: string
   let response: Response;
   try {
     [response] = await Promise.all([
-      fetch(STT_URL, {
+      fetch(sttUrl(env), {
         method: 'POST',
         headers: {
           'xi-api-key': key,
@@ -121,7 +122,7 @@ function list(value: string): string[] {
 
 /** The speaker library: speaker id → name. */
 export async function listLibrary(env: Env): Promise<Map<string, string>> {
-  const response = await call(env, SPEAKERS_URL, { method: 'GET' });
+  const response = await call(env, speakersUrl(env), { method: 'GET' });
   const body = (await response.json()) as { speakers?: { speaker_id: string; name: string }[] };
   return new Map((body.speakers ?? []).map((s) => [s.speaker_id, s.name]));
 }
@@ -132,11 +133,11 @@ export async function addToLibrary(env: Env, speakerId: string, name: string, sa
   form.append('name', name);
   form.append('speaker_id', speakerId);
   form.append('file', new Blob([sample], { type: 'audio/aac' }), `${speakerId}.aac`);
-  await call(env, SPEAKERS_URL, { method: 'POST', body: form });
+  await call(env, speakersUrl(env), { method: 'POST', body: form });
 }
 
 export async function removeFromLibrary(env: Env, speakerId: string): Promise<void> {
-  await call(env, `${SPEAKERS_URL}/${encodeURIComponent(speakerId)}`, { method: 'DELETE' });
+  await call(env, `${speakersUrl(env)}/${encodeURIComponent(speakerId)}`, { method: 'DELETE' });
 }
 
 /** A speaker library request that failed; `status` is the HTTP status from ElevenLabs (0: unreachable). */

@@ -5,11 +5,11 @@ A small macOS menu bar app that records every call automatically.
 As soon as any app starts using the microphone (Zoom, Slack huddles, Telegram, Google Meet in
 a browser, FaceTime, …), MeetingRecorder records two channels — your microphone and the
 system audio (everyone else) — until the call app lets go of the microphone. Each call
-becomes one stereo `.m4a` file plus a `.json` file with details.
+becomes one stereo `.m4a` file, named after when it started, the app and the call's name.
 
 Next to the app lives a Cloudflare Worker (`worker/`, deployed at `https://mr.isaykin.com`).
 Right after a recording is saved, the app uploads it to the worker, which keeps a copy in R2,
-transcribes it with ElevenLabs (separating the speakers) and stores the dialogue in D1, with the
+transcribes it with ElevenLabs in the background (separating the speakers) and stores the dialogue, with the
 exact time the call started. Recordings made elsewhere (an iPhone Voice Memo, a Zoom cloud
 recording) can be uploaded through the worker's web page, with the start typed in Madrid or New York time. Only the
 app (with its bearer token) and a browser signed in with an allowed Google account can reach it.
@@ -29,7 +29,7 @@ The `Makefile` in the root runs the app targets in `macos/` and the worker targe
 ## Requirements
 
 - macOS 14.4 or later (built and tested on macOS 26, Apple Silicon)
-- Xcode or the Xcode Command Line Tools (Swift 5.10+)
+- Xcode 26 or later (Swift 5.10+; its `actool` compiles the app icon, the Command Line Tools alone do not have it)
 - A code-signing identity (see [Signing](#signing))
 
 ## Install
@@ -66,18 +66,28 @@ System Settings › General › Login Items, the app will not start at login.
   MeetingRecorder itself. It does not change your output device and does not force
   Bluetooth headsets into call mode. If the tap delivers pure digital silence for more than
   20 seconds while another app is playing audio, the tap is recreated (then after 40 s, 80 s…
-  up to 5 minutes while the silence lasts). Each restart is listed in the recording's `events`.
-- **End of a call.** When the call app releases the microphone, the app waits 60 seconds
-  (some apps release the mic for a moment). If the mic comes back, the same recording goes
-  on. Some apps (e.g. Slack huddles) release the microphone while you are muted: as long as the
-  call app keeps playing audio, the call counts as ongoing and the 60 seconds start only after
-  it stops. Browsers are the exception (one browser process plays every tab), so for calls in a
-  browser only the microphone counts. The file is trimmed to 5 seconds after the call ended.
+  up to 5 minutes while the silence lasts). Each restart is written to the log.
+- **End of a call.** When the call app releases the microphone, the app waits 20 seconds
+  (some apps release the mic for a moment, e.g. when they switch devices). If the mic comes
+  back, the same recording goes on. Some apps (e.g. Slack huddles) release the microphone while
+  you are muted: as long as the call app keeps playing audio, the call counts as ongoing and the
+  20 seconds start only after it stops. Browsers are the exception (one browser process plays
+  every tab), so for calls in a browser only the microphone counts. The file is trimmed to
+  5 seconds after the call ended.
+- **One call straight after another.** If you leave a call and join the next one within those
+  20 seconds, they still become two recordings. Another app taking the microphone is another
+  call at once. In the same app, it is another call when the app shows another call's name than
+  before the microphone paused (the Zoom topic, the Meet tab's name or code; needs the
+  Accessibility permission). The call that ended is saved and sent for transcription right
+  away, while the next one is being recorded.
 - **Short recordings.** Calls shorter than 30 seconds are deleted automatically (Telegram
   voice messages, mic checks). Recordings you start by hand, and calls you end with
   **Stop and Save Recording**, are always kept.
+- **Not a call.** A recording in which nobody else is heard (less than 3 seconds of sound in the
+  system audio) is deleted too: dictating to a web page or an assistant takes the microphone like a
+  call does, but nobody answers. Recordings started or saved by hand are kept.
 - **Crash safety.** While recording, each channel is written as raw PCM to
-  `~/CallRecordings/.inprogress/<id>/`, forced to disk every 5 seconds. That format stays readable after a crash or power loss. When
+  `~/Library/Application Support/MeetingRecorder/sessions/<id>/`, forced to disk every 5 seconds. That format stays readable after a crash or power loss. When
   the call ends, it is encoded into the final file. If the app crashes, is killed, or the
   Mac reboots mid-call, the next launch finishes the interrupted recording.
 - **Keeping it running.** launchd starts the app at login and restarts it within about 10 seconds
@@ -93,15 +103,19 @@ System Settings › General › Login Items, the app will not start at login.
 ```
 ~/CallRecordings/
   2026-12/
-    2026-12-07 14-30 Zoom.m4a
-    2026-12-07 14-30 Zoom.json
+    2026-12-07 14-30-05 +0100 Zoom - Weekly sync.m4a
+    2026-12-07 15-02-41 +0100 Google Chrome.m4a
 ```
+
+The folder holds nothing else. The name is when the call started (on the Mac's clock, followed by
+how far that clock was ahead of UTC, so the name stays exact when you travel), the app, and the
+call's name when the app shows one.
 
 - `.m4a`: AAC, 48 kHz, stereo, 96 kbps (about 45 MB per hour).
   **Left channel = your microphone, right channel = system audio (the other participants).**
   The two channels are aligned in time.
-- `.json`: app, all apps that used the mic, start and end time, duration, microphone
-  devices, and a timeline of events (device switches, mic released, and so on).
+- What happened during a recording (device switches, mic released, and so on) is in the log,
+  under the recording's id.
 
 To split the channels yourself: `ffmpeg -i call.m4a -map_channel 0.0.0 me.wav -map_channel 0.0.1 them.wav`.
 
@@ -120,7 +134,7 @@ make worker                                    # runs the worker on http://127.0
 The flow:
 
 1. A recording is saved. The app queues it in `~/Library/Application Support/MeetingRecorder/uploads/`
-   and sends it to the worker in one `POST /recording`: the `.json` details, the loudness of
+   and sends it to the worker in one `POST /recording`: the call's start, app and name, the loudness of
    both channels per 100 ms, then the `.m4a`.
 2. The worker stores the audio (R2), sends it to ElevenLabs Speech-to-Text (`scribe_v3`,
    `diarize=true`, `use_speaker_library=true`; works for 1:1 and group calls alike) and gets every
@@ -154,7 +168,7 @@ All endpoints: [`worker/README.md`](worker/README.md).
 
 - **The worker is not running:** recordings wait in the queue; the app checks every minute and
   sends them once the worker answers. The menu shows "Transcription: N waiting for the server".
-- **Older recordings:** `make transcribe FILE="$HOME/CallRecordings/2026-12/2026-12-07 14-30 Zoom.m4a"`
+- **Older recordings:** `make transcribe FILE="$HOME/CallRecordings/2026-12/2026-12-07 14-30-05 +0100 Zoom - Weekly sync.m4a"`
   sends one now and prints its dialogue.
 - **Speaker library:** the worker manages it through endpoints of the ElevenLabs website that are
   not in the public API reference, so they may change. Profiles can also be added or deleted on
@@ -181,14 +195,15 @@ permissions, and open the settings file.
 
 ## Settings
 
-`~/Library/Application Support/MeetingRecorder/config.json` is created on first launch.
-Changes are picked up within a few seconds; missing keys fall back to defaults.
+`~/Library/Application Support/MeetingRecorder/config.json` is created on first launch. It holds
+only the settings you changed: a key that is not in it has its default. Changes are picked up
+within a few seconds.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `recordingsFolder` | `~/CallRecordings` | where recordings go |
 | `minimumCallSeconds` | `30` | shorter calls are deleted |
-| `micReleaseGraceSeconds` | `60` | how long to wait after the mic is released |
+| `micReleaseGraceSeconds` | `20` | how long to wait after the mic is released |
 | `tailAfterMicReleaseSeconds` | `5` | audio kept after the mic was released |
 | `ignoredBundleIDs` | Spokenly, ChatGPT, Claude, Raycast, OBS, Voice Memos, QuickTime, Photo Booth, Siri, terminals | apps that never trigger a recording (prefix match) |
 | `alwaysRecordBundleIDs` | FaceTime / `avconferenced` | background processes that do count as calls |
@@ -216,7 +231,7 @@ To find an app's bundle ID: `osascript -e 'id of app "Zoom"'`, or look at
 | `make uninstall` | remove the login agent and the app (recordings and settings stay) |
 | `make worker` | run the transcription worker locally (installs its dependencies first) |
 | `make worker-test` | unit tests and type check of the worker |
-| `make transcribe FILE=…` | send one recording to the worker now and print the dialogue |
+| `make transcribe FILE=…` | send one recording to the worker now |
 
 ## Signing
 
@@ -248,10 +263,12 @@ The app is not notarized; that is fine for a build made on this Mac.
   worker are in `~/Library/Application Support/MeetingRecorder/uploads/`; ones that failed 12 times
   or could not be read are in its `failed/` folder with the reason (send them again with `make transcribe`).
 - **The app is not running:** run `make status`. Opening `~/Applications/MeetingRecorder.app`
-  re-registers and starts the agent.
+  re-registers and starts the agent. It is in your own Applications folder (`~/Applications`), not the
+  one Finder's sidebar shows; Spotlight finds it.
 - **Logs:** `~/Library/Logs/MeetingRecorder/MeetingRecorder.log`, or Console.app with subsystem
   `dev.local.MeetingRecorder`.
-- **Unfinished audio:** `~/CallRecordings/.inprogress` holds recordings in progress or interrupted
-  ones. `~/CallRecordings/.failed` holds raw tracks that could not be encoded: 16-bit little-endian
+- **Unfinished audio:** `~/Library/Application Support/MeetingRecorder/sessions` holds recordings in
+  progress or interrupted ones; `failed-sessions` next to it holds raw tracks that could not be
+  encoded: 16-bit little-endian
   mono PCM at 48 kHz, readable with
   `ffmpeg -f s16le -ar 48000 -ac 1 -i mic.pcm mic.wav`.

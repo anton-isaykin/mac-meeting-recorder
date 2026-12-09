@@ -129,7 +129,10 @@ function audioSpecificConfig(stsd: Uint8Array): { objectType: number; sampleRate
   const mp4a = entries.subarray(8, view(entries).getUint32(0));
   // QuickTime sound entries of version 1 and 2 have 16 and 36 more bytes of fields.
   const version = view(mp4a).getUint16(8);
-  const esds = child(mp4a.subarray(28 + (version === 1 ? 16 : version === 2 ? 36 : 0)), 'esds');
+  const extensions = mp4a.subarray(28 + (version === 1 ? 16 : version === 2 ? 36 : 0));
+  // QuickTime files (.mov, .qta) keep it one level down, in a `wave` box.
+  const wave = child(extensions, 'wave');
+  const esds = child(extensions, 'esds') ?? (wave && child(wave, 'esds'));
   if (!esds) throw new Mp4Error('No esds box');
   // Walk the descriptors (tag, variable length) down to DecoderSpecificInfo (tag 5).
   let i = 4;

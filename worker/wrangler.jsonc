@@ -1,4 +1,4 @@
-// Runs locally with `npm run dev`. Not deployed yet (see README before a deploy).
+// Runs locally with `npm run dev`; deployed with `npm run deploy` (see README).
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "mac-meeting-recorder",
@@ -20,6 +20,8 @@
     }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "meeting-recorder" }],
+  // Transcribes a recording in the background (src/workflow.ts).
+  "workflows": [{ "name": "transcribe-recording", "binding": "TRANSCRIBE", "class_name": "TranscribeWorkflow" }],
   // The browser interface (web/, built by `npm run build`). The worker runs first for every path,
   // so the pages are only served after the sign-in check; it fetches them through ASSETS.
   "assets": {
@@ -29,6 +31,8 @@
     "not_found_handling": "single-page-application"
   },
   "vars": {
+    // The ElevenLabs API. Another address only to test against a stand-in.
+    "ELEVENLABS_URL": "https://api.elevenlabs.io",
     // ElevenLabs speech-to-text model.
     "STT_MODEL": "scribe_v3",
     // ISO language code of the calls, or empty to detect it automatically.

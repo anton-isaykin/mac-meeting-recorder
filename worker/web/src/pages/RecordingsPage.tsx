@@ -58,7 +58,7 @@ export function RecordingsPage() {
                 >
                   <TableCell className="font-medium">
                     <Link to={href} onClick={(e) => e.stopPropagation()} className="rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-                      <Time iso={r.startedAt ?? r.createdAt} fallback={r.id} />
+                      <Time iso={r.startedAt} fallback={r.id} />
                     </Link>
                   </TableCell>
                   <TableCell className="max-w-0 min-w-40 truncate" title={r.title ?? undefined}>

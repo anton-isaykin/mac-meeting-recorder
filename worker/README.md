@@ -36,8 +36,8 @@ npm run dev                      # builds the interface, applies migrations, ser
 ```
 
 From the repository root, `make worker` does the same. After changing `web/`, run `npm run build`
-(wrangler dev serves the built files). Local data (database, stored audio and
-transcripts) lives in `.wrangler/state/` and survives restarts; delete that folder to start over.
+(wrangler dev serves the built files). Local data (database and stored audio) lives in
+`.wrangler/state/` and survives restarts; delete that folder to start over.
 
 ## Interface
 
@@ -64,18 +64,17 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | Request | What it does |
 |---|---|
 | `GET /` | list of endpoints (in a browser: the interface) |
-| `POST /recording` | `multipart/form-data` with, in this order, `metadata` (the JSON sidecar; its `id` is the app's id for the recording, see Ids below; `started_at`, when the call started as ISO 8601 with its zone, is required; `title`, the call's name, is optional), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
+| `POST /recording` | `multipart/form-data` with, in this order, `metadata` (JSON: `id`, the sender's own id for the call, see Ids below; `started_at`, when the call started as ISO 8601 with its zone; both required; `app`, `title` (the call's name) and `duration_seconds` are optional), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
 | `GET /api/recordings` | all recordings with their status |
 | `GET /api/recordings/:id` | one recording: details, voices, transcript; `?format=text` for console text (also printed) |
 | `PATCH /api/recordings/:id` | `{"title": "Weekly sync"}`: renames the call (`""` clears the name). A name set here is kept when the app uploads the recording again |
 | `DELETE /api/recordings/:id` | deletes the recording: its row, who spoke in it, and its audio, levels and transcript in R2. People known only from it go too unless named by hand; speaker library profiles stay. The file on the Mac is not touched |
 | `GET /api/recordings/:id/audio` | the whole recording, for the player on the recording page; answers `Range` requests (206) so it can seek |
-| `POST /api/recordings/:id/transcribe` | transcribes a recording that is not transcribed yet (an upload from the form, or one that failed); `?force=1` again |
-| `POST /api/uploads` | `{"fileName": "call.m4a"}` (`.m4a`, `.mp4` or `.mov`): starts an upload from the browser; answers `sourceId`, `uploadId`, `partBytes` |
-| `PUT /api/uploads/:sourceId/parts/:n?uploadId=…` | part `n` of the file (`partBytes` long, the last one shorter): a request may carry at most 100 MB, so the file goes into an R2 multipart upload |
-| `POST /api/uploads/:sourceId/complete` | `{"uploadId", "parts": [{"partNumber", "etag"}], "fileName", "startedAt", "timeZone", "durationSeconds", "app"}`: joins the parts and creates the recording, not transcribed yet |
-| `DELETE /api/uploads/:sourceId?uploadId=…` | gives up an upload |
-| `POST /api/recordings/:id/rebuild` | links the voices again from the stored transcript (free) |
+| `POST /api/recordings/:id/transcribe` | starts transcribing a recording that is not transcribed yet (an upload from the form, or one that failed); `?force=1` again. Answers `{id, status}` at once |
+| `POST /api/uploads` | `{"fileName": "call.m4a", "startedAt"}` (`.m4a`, `.qta`, `.mp4` or `.mov`): starts an upload from the browser; answers `id` (the id the recording will have), `uploadId`, `partBytes` |
+| `PUT /api/uploads/:id/parts/:n?uploadId=…` | part `n` of the file (`partBytes` long, the last one shorter): a request may carry at most 100 MB, so the file goes into an R2 multipart upload |
+| `POST /api/uploads/:id/complete` | `{"uploadId", "parts": [{"partNumber", "etag"}], "startedAt", "durationSeconds", "app", "title"}`: joins the parts and creates the recording, not transcribed yet |
+| `DELETE /api/uploads/:id?uploadId=…` | gives up an upload |
 | `GET /api/recordings/:id/speakers/:label/sample` | the audio of one voice where it speaks alone (`audio/aac`) |
 | `PUT /api/recordings/:id/speakers/:label` | `{"personId": "per_…"}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. An unknown voice (`speaker_N`) is registered in the speaker library (see below) |
 | `GET /api/people` | everyone heard so far: id, name, ElevenLabs profiles, number of recordings |
@@ -127,35 +126,56 @@ The library refuses a sample that is too similar to an existing profile. If that
 same person's, the voice simply gets that profile's id; if it is someone else's, the voice is named
 without registering it, and the answer says which profile ElevenLabs confused it with.
 
-**Transcript.** The whole dialogue is kept as one text in `recordings.transcript`
-(`Name: words`, one line per turn, without times), written again whenever a voice is named or a
-person is renamed or merged. The raw ElevenLabs transcript, with the time of every word, stays in
-R2 (`transcripts/<source id>.json`).
+**Transcript.** What was said is kept in one place, and not in the database: the file
+`recordings/<recording id>/transcript.json` in R2, every word as `[voice label, start, end, text]`
+(seconds; a sound event such as `(laughs)` has the label `null`). Names are not written into it;
+`GET /api/recordings/:id` builds the dialogue from it with the current names: as plain text
+(`transcript`: `Name: words`, one line per turn, nothing else, the form to read or index) and as
+turns with their start (`dialogue`, for the player). Sound events are left out of both. The word
+timings are what a voice's sample is cut by, so a voice can be named and registered at any time
+without transcribing again. Nothing else of the ElevenLabs answer is kept.
 
 **Start times.** Every recording says when the call started: the app sends `started_at` (to the
-second, with the Mac's offset), the upload form asks for a date, hours and minutes in Madrid, New
-York, UTC or the browser's zone. A request without it is refused. `recordings.started_at` keeps it
-in UTC (`2026-12-07T21:34:52Z`) so recordings sort correctly whatever zone they were made in; the
-interface shows it in the viewer's zone, and an upload keeps the zone it was typed in as
-`metadata.time_zone`.
+second, with the offset the Mac's clock had when the call started, even if the recording is sent
+days later from another zone), the upload form asks for a date, hours and minutes in Madrid, New
+York, UTC, the browser's zone or the zone the file names. A request without it is refused.
+`recordings.started_at` keeps the instant in UTC (`2026-12-07T21:34:52Z`), so recordings sort
+correctly whatever zone they were made in, and `utc_offset_minutes` keeps the clock of the place.
+The API answers the start on that clock (`2026-12-07T22:34:52+01:00`). The interface shows it on
+your own clock, wherever you are now ("Yesterday 20:00"); hovering shows the clock of the place the
+call was recorded in ("Wed, 9 Dec 2026, 10:00 (UTC+9)").
 
-**Uploads from the browser.** `/upload` takes an iPhone Voice Memo or a Zoom cloud recording
-(`.m4a`, `.mp4`, `.mov`; the voice samples are cut from their AAC audio, so other formats are not
-accepted). It fills in the start from a Zoom file name (`GMT20261208-153012_…`, UTC) or from the
-file's own creation time, to be checked. The transcription runs as long as its request is open: the
-recording page says to keep the tab open, and offers to start it again if it did not finish.
+**Uploads from the browser.** `/upload` takes a Voice Memo (dragged straight out of the Voice Memos
+app on a Mac, which hands over a `.qta` QuickTime audio file, or shared from an iPhone as `.m4a`) or
+a Zoom cloud recording (`.m4a`, `.qta`, `.mp4`, `.mov`; the voice samples are cut from their AAC
+audio, so other formats are not accepted). It fills in the start, to be checked: from the file's name when it has a date and a
+time (a Zoom cloud recording, `GMT20261208-153012_…`, UTC; this app's own files, with their UTC
+offset; names like `2026-12-01 19.28 CET - Maria.m4a`), otherwise from the recording date a
+QuickTime file carries with its UTC offset, otherwise from the creation time inside the file. A
+recorder writes that when the recording starts, but an app that exports a copy writes the moment of
+the export.
+
+**Transcription runs in the background.** `POST /recording` and `POST /api/recordings/:id/transcribe`
+only start it and answer at once; a Cloudflare Workflow (`TranscribeWorkflow`, `src/workflow.ts`)
+sends the audio to ElevenLabs and stores the result, so the app or the browser tab may go away. The
+recording's `status` says how it went: `transcribing`, then `transcribed` or `failed` (after three
+attempts; the recording page offers to try again).
 
 **Ids.** Everything the worker creates has an id of the form `<kind>_<Unix seconds in base62><4
 random base62 characters>`: recordings `rec_1xagMG9f3J`, people `per_…`, voice profiles registered
 here `voi_…` (`src/ids.ts`). Ids of one kind sort by creation time; a recording's id carries the
-time the call started. The app's own id for a recording (the `id` of its sidecar) is kept as
-`recordings.source_id`: a second upload with the same id updates the same recording, and the files
-in R2 are named after it (`audio/<source id>.m4a`, `levels/…`, `transcripts/…`).
+time the call started. The app's own id for a recording (the call's start in UTC,
+`20261207T213452Z`) is kept as `recordings.source_id`: a second upload with the same id updates the
+same recording.
+
+**Files.** R2 holds what cannot be worked out again: `recordings/<recording id>/audio` (the file
+as it was uploaded), `recordings/<recording id>/levels.json` (the loudness of both channels, sent
+by the app), `recordings/<recording id>/transcript.json` (the words) and `voices/<voice id>.aac` (the sample a profile was registered from).
 
 **Voice samples.** Naming an unknown voice cuts its speech out of the call's `.m4a` in R2 (AAC
 frames copied, no re-encoding) and sends that to ElevenLabs, which builds the profile from it and
 never gives the audio back. Since profiles keep a copy, the exact sample is stored in R2 as
-`samples/<voice id>.aac`. The play button next to a voice of a recording cuts that voice again from
+`voices/<voice id>.aac`. The play button next to a voice of a recording cuts that voice again from
 the recording each time; nothing of it is stored.
 
 **Speaker library caveats.** Creating, listing and deleting library profiles
@@ -208,6 +228,12 @@ npm run build       # builds the interface into dist/web
 npm run deploy      # builds the interface, applies new D1 migrations remotely, then wrangler deploy
 npm run secrets     # uploads every secret from .dev.vars
 ```
+
+The schema is a single migration (`migrations/0001_schema.sql`) that starts from nothing. Deploying
+it over a database of an earlier version drops what was there; the files that version kept in R2
+(`audio/`, `levels/`, `transcripts/`, `samples/`) are no longer used and can be deleted from the
+bucket. Profiles in the ElevenLabs speaker library stay, and show up on the Voices page to be
+linked to people again.
 
 A request body can be at most 100 MB on Cloudflare (about 2 hours of audio at 96 kbps). Reading
 the upload takes about 30 ms of CPU per 45 MB, above the 10 ms of the Workers Free plan.

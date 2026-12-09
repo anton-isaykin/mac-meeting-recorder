@@ -1,18 +1,14 @@
 // Deleting a recording or a person. The interface asks for confirmation first; nothing here can be undone.
 import { HttpError, audioKey, levelsKey, transcriptKey } from './http.ts';
 import type { AppEnv } from './http.ts';
-import { refreshTranscripts, requireRecording } from './recordings.ts';
-import { displayName, getPerson, recordingsOf, removeOrphansStatement } from './store.ts';
+import { STALE_TRANSCRIBING_MS, requireRecording } from './recordings.ts';
+import { displayName, getPerson, removeOrphansStatement } from './store.ts';
 import { deleteProfile, keepProfileSamples } from './voices.ts';
 
-/** A transcription still marked as running after this long is treated as abandoned (as in recordings.ts). */
-const STALE_TRANSCRIBING_MS = 30 * 60 * 1000;
-
 /**
- * DELETE /api/recordings/:id: the recording, its audio, levels and transcript in R2, and who spoke in
- * it. People known only from it go too, unless named by hand. Speaker library profiles stay; one that
- * was registered from this recording keeps a copy of its sample to play. The app's file on the Mac
- * is not touched.
+ * DELETE /api/recordings/:id: the recording with its files in R2 (audio, levels, transcript), and who
+ * spoke in it. People known only from it go too, unless named by hand. Speaker library profiles
+ * stay, with their samples. The app's file on the Mac is not touched.
  */
 export async function deleteRecording(env: AppEnv, id: string) {
   const recording = await requireRecording(env, id);
@@ -26,9 +22,8 @@ export async function deleteRecording(env: AppEnv, id: string) {
     env.DB.prepare('DELETE FROM recordings WHERE id = ?').bind(id),
     removeOrphansStatement(env.DB),
   ]);
-  const sourceId = recording.source_id;
-  await env.FILES.delete([audioKey(sourceId), levelsKey(sourceId), transcriptKey(sourceId)]);
-  console.log(`Deleted recording ${id} (${sourceId})`);
+  await env.FILES.delete([audioKey(id), levelsKey(id), transcriptKey(id)]);
+  console.log(`Deleted recording ${id}`);
   return { id, deleted: true };
 }
 
@@ -47,15 +42,14 @@ export async function deletePerson(env: AppEnv, personId: string) {
   // Profiles first: if ElevenLabs fails, the person is still here and the delete can be repeated.
   for (const { id } of profiles) await deleteProfile(env, id);
 
-  const recordings = await recordingsOf(env.DB, personId);
-  await env.DB.batch([
+  const [unnamed] = await env.DB.batch([
     env.DB.prepare(
       `UPDATE recording_speakers SET person_id = NULL, match = CASE WHEN match = 'minor' THEN 'minor' ELSE 'unknown' END
        WHERE person_id = ?`,
     ).bind(personId),
     env.DB.prepare('DELETE FROM people WHERE id = ?').bind(personId),
   ]);
-  await refreshTranscripts(env, recordings);
-  console.log(`Deleted person ${personId} (${name}), ${profiles.length} profiles, unnamed in ${recordings.length} recordings`);
-  return { id: personId, deleted: true, profiles: profiles.length, recordings: recordings.length };
+  const recordings = unnamed.meta.changes ?? 0;
+  console.log(`Deleted person ${personId} (${name}), ${profiles.length} profiles, unnamed in ${recordings} recordings`);
+  return { id: personId, deleted: true, profiles: profiles.length, recordings };
 }

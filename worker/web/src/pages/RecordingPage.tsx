@@ -1,7 +1,7 @@
 import { Check, Copy, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { CHANGED, api, audioUrl, isTranscribingHere, sampleUrl, startTranscription } from '@/api';
+import { CHANGED, api, audioUrl, sampleUrl, startTranscription } from '@/api';
 import type { Person, RecordingDetail, Speaker } from '@/api';
 import { ErrorNote, Muted, Notice, PageTitle, PlayButton, Section, Time } from '@/components/common';
 import { PersonPicker } from '@/components/PersonPicker';
@@ -17,7 +17,7 @@ export function RecordingPage() {
   // A recording being transcribed changes by itself: check again every 5 s until it is done.
   const recording = useData(() => api.recording(id), [id], {
     pollMs: 5_000,
-    poll: (r) => r.status === 'transcribing' || isTranscribingHere(r.id),
+    poll: (r) => r.status === 'transcribing',
   });
   const { reload } = recording;
   useEffect(() => {
@@ -169,23 +169,15 @@ function TitleEditor({ recording, onSaved }: { recording: RecordingDetail; onSav
 function TranscriptionState({ recording }: { recording: RecordingDetail }) {
   const [error, setError] = useState<string | null>(null);
   if (recording.status === 'transcribed') return null;
-  const here = isTranscribingHere(recording.id);
   const start = async () => {
     setError(null);
     setError(await startTranscription(recording.id));
   };
-  if (here || recording.status === 'transcribing') {
+  if (recording.status === 'transcribing') {
     return (
       <div role="status" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border bg-muted/50 px-3 py-2 text-sm">
         <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />
-        <span className="flex-1">
-          {here ? 'Transcribing. Keep this tab open until it finishes: closing it stops the transcription.' : 'Being transcribed.'}
-        </span>
-        {!here && (
-          <Button variant="outline" size="xs" onClick={start} title="If it has been stuck for more than 30 minutes">
-            Start again
-          </Button>
-        )}
+        <span className="flex-1">Being transcribed. You can leave this page: it goes on by itself.</span>
         {error && <p className="w-full text-destructive">{shortError(error)}</p>}
       </div>
     );
@@ -238,7 +230,7 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
                 <TableCell className="hidden text-right tabular-nums sm:table-cell">{s.words}</TableCell>
                 <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(s.seconds)}</TableCell>
                 <TableCell>
-                  {s.anonymous && s.personId === null && (
+                  {s.voiceId === null && s.personId === null && (
                     <PersonPicker
                       key={s.name}
                       people={people}
@@ -247,7 +239,7 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
                       onSubmit={(ref) => assign(s, ref)}
                     />
                   )}
-                  {s.anonymous && s.personId !== null && (
+                  {s.voiceId === null && s.personId !== null && (
                     <AddToElevenLabs
                       tooShort={s.seconds < recording.minSpeechSeconds}
                       onAdd={() => assign(s, { personId: s.personId! })}

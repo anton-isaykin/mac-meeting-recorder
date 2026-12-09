@@ -3,8 +3,9 @@ import AVFoundation
 import Foundation
 
 /// Sends finished recordings to the transcription worker (`worker/` in the repository) in one
-/// `POST /recording` (multipart/form-data): the JSON sidecar, the loudness of both channels (which
-/// the worker uses to tell which voice is you), then the .m4a.
+/// `POST /recording` (multipart/form-data): what the call was (its id, start, app, name and
+/// length), the loudness of both channels (which the worker uses to tell which voice is you), then
+/// the .m4a.
 ///
 /// Every recording becomes a job file in Application Support/MeetingRecorder/uploads first, so it
 /// waits there (across restarts) while the worker is not running, and is sent once it is.
@@ -12,8 +13,15 @@ final class Transcriber {
     static let shared = Transcriber()
 
     struct Job: Codable {
+        /// The app's id for the recording: uploading the same id again replaces the recording.
         var id: String
         var audioPath: String
+        var startedAt: Date
+        /// The Mac's clock when the call started, in seconds ahead of UTC: the recording may be
+        /// sent much later, from another time zone.
+        var utcOffsetSeconds: Int
+        var app: String
+        var title: String?
         var attempts = 0
         var nextAttemptAt = Date()
         var lastError: String?
@@ -46,9 +54,9 @@ final class Transcriber {
 
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
-        // The worker answers only when ElevenLabs is done, which takes a while for a long call.
-        configuration.timeoutIntervalForRequest = 3600
-        configuration.timeoutIntervalForResource = 4 * 3600
+        // The worker answers once it has the file; the transcription runs there, in the background.
+        configuration.timeoutIntervalForRequest = 300
+        configuration.timeoutIntervalForResource = 3600
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration)
     }()
@@ -69,12 +77,14 @@ final class Transcriber {
     }
 
     /// Main thread. Queues a finished recording and tries to send it right away.
-    func enqueue(audio: URL, id: String) {
+    func enqueue(_ recording: SavedRecording) {
         guard ConfigStore.shared.config.transcriptionURL != nil else { return }
-        let job = Job(id: id, audioPath: audio.path)
+        let job = Job(id: recording.id, audioPath: recording.url.path, startedAt: recording.startedAt,
+                      utcOffsetSeconds: recording.utcOffsetSeconds,
+                      app: recording.app, title: recording.title)
         queue.async {
             self.save(job)
-            Log.info("Queued \(audio.lastPathComponent) for transcription")
+            Log.info("Queued \(recording.url.lastPathComponent) for transcription")
         }
         kick()
     }
@@ -104,7 +114,7 @@ final class Transcriber {
                 Log.info("Sending \(name) for transcription")
                 let response = try upload(job, base: base, token: config.transcriptionToken)
                 remove(job)
-                Log.info("Transcribed \(name): \(Self.summary(of: response))")
+                Log.info("Sent \(name): recording \(response["id"] as? String ?? "?") is being transcribed")
             } catch let error as UploadError {
                 switch error {
                 case let .unreachable(message):
@@ -182,18 +192,24 @@ final class Transcriber {
 
     // MARK: Upload
 
-    /// Uploads one recording and waits for its transcript. Any thread except the main one.
+    /// Uploads one recording; the worker transcribes it afterwards. Any thread except the main one.
     func upload(_ job: Job, base: URL, token: String) throws -> [String: Any] {
         let audio = URL(fileURLWithPath: job.audioPath)
         guard FileManager.default.fileExists(atPath: audio.path) else {
             throw UploadError.permanent("the recording no longer exists")
         }
-        var metadata = Self.sidecar(of: audio) ?? [:]
-        metadata["id"] = job.id
-        if metadata["file"] == nil { metadata["file"] = audio.lastPathComponent }
-        // The worker refuses a recording that does not say when the call started.
-        metadata["started_at"] = Self.callStart(of: audio, sidecar: metadata, id: job.id)
-        let levels = try ChannelLevels.measure(audio)
+        let (levels, seconds) = try ChannelLevels.measure(audio)
+        // The start goes on the clock the Mac had during the call: "2026-12-07T22:34:52+01:00".
+        let iso = ISO8601DateFormatter()
+        iso.timeZone = TimeZone(secondsFromGMT: job.utcOffsetSeconds) ?? .current
+        iso.formatOptions = [.withInternetDateTime]
+        var metadata: [String: Any] = [
+            "id": job.id,
+            "started_at": iso.string(from: job.startedAt),
+            "app": job.app,
+            "duration_seconds": (seconds * 10).rounded() / 10,
+        ]
+        if let title = job.title { metadata["title"] = title }
 
         let boundary = "MeetingRecorder-\(UUID().uuidString)"
         let body = FileManager.default.temporaryDirectory
@@ -301,51 +317,23 @@ final class Transcriber {
 
     // MARK: Helpers
 
-    /// The recording's id: from its JSON sidecar, else derived from the file name.
-    static func recordingID(for audio: URL) -> String {
-        if let id = sidecar(of: audio)?["id"] as? String, !id.isEmpty { return id }
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-        let base = audio.deletingPathExtension().lastPathComponent
-        let slug = String(String.UnicodeScalarView(base.unicodeScalars.map { allowed.contains($0) ? $0 : "_" }))
-        return String(slug.prefix(128))
-    }
-
-    /// When the call started, as ISO 8601 with the Mac's UTC offset ("2026-12-07T22:34:52+01:00").
-    /// From the sidecar, written when the recording started; without one, from the session id or the
-    /// file name, which both carry the start; as a last resort, when the file was created.
-    static func callStart(of audio: URL, sidecar: [String: Any], id: String) -> String {
-        let iso = ISO8601DateFormatter()
-        iso.timeZone = .current
-        iso.formatOptions = [.withInternetDateTime]
-        if let text = sidecar["started_at"] as? String, let date = iso.date(from: text) {
-            return iso.string(from: date)
-        }
-        if let date = SessionInfo.startDate(fromID: id) {
-            return iso.string(from: date)
-        }
-        // Finalizer names recordings "2026-12-07 22-34 Zoom.m4a" after the start in local time.
+    /// A job for a recording file picked by hand (`--transcribe`). Its name says what the call was
+    /// ("2026-12-07 22-34-52 +0100 Zoom - Weekly sync.m4a"), so it gets the id it was first sent
+    /// with. A file with another name is a new recording that started when the file was created,
+    /// on the clock of the zone the Mac is in now.
+    static func job(for audio: URL) -> Job {
         let name = audio.deletingPathExtension().lastPathComponent
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH-mm"
-        if name.count >= 16, let date = formatter.date(from: String(name.prefix(16))) {
-            Log.warn("\(audio.lastPathComponent) has no start time in its sidecar; using the one in its name")
-            return iso.string(from: date)
+        if let parsed = Finalizer.parse(fileName: name) {
+            return Job(id: SessionInfo.id(for: parsed.startedAt), audioPath: audio.path,
+                       startedAt: parsed.startedAt, utcOffsetSeconds: parsed.utcOffsetSeconds,
+                       app: parsed.app, title: parsed.title)
         }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        let slug = String(String.UnicodeScalarView(name.unicodeScalars.map { allowed.contains($0) ? $0 : "_" }))
         let values = try? audio.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-        let date = values?.creationDate ?? values?.contentModificationDate ?? Date()
-        Log.warn("\(audio.lastPathComponent) has no start time in its sidecar or name; using the file's creation time")
-        return iso.string(from: date)
-    }
-
-    static func sidecar(of audio: URL) -> [String: Any]? {
-        guard let data = try? Data(contentsOf: audio.deletingPathExtension().appendingPathExtension("json")) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    }
-
-    static func summary(of response: [String: Any]) -> String {
-        let names = (response["speakers"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
-        return names.isEmpty ? "no speech recognized" : names.joined(separator: ", ")
+        let start = values?.creationDate ?? values?.contentModificationDate ?? Date()
+        return Job(id: String(slug.prefix(128)), audioPath: audio.path, startedAt: start,
+                   utcOffsetSeconds: SessionInfo.utcOffset(at: start), app: "File", title: name)
     }
 }
 
@@ -354,7 +342,8 @@ final class Transcriber {
 enum ChannelLevels {
     static let windowMs = 100
 
-    static func measure(_ url: URL) throws -> [String: Any] {
+    /// The levels, and how long the recording is in seconds.
+    static func measure(_ url: URL) throws -> (levels: [String: Any], seconds: Double) {
         let file: AVAudioFile
         do {
             file = try AVAudioFile(forReading: url)
@@ -386,7 +375,7 @@ enum ChannelLevels {
                 start += n
             }
         }
-        return ["windowMs": windowMs, "mic": mic, "system": system]
+        return (["windowMs": windowMs, "mic": mic, "system": system], Double(file.length) / format.sampleRate)
     }
 
     private static func level(_ samples: UnsafePointer<Float>, count: Int) -> Int {

@@ -14,14 +14,17 @@ export class HttpError extends Error {
   }
 }
 
-/** The app's id for a recording (`source_id`); the files in R2 are named after it. */
+/** The macOS app's id for a recording (`source_id`): the call's start in UTC, "20261207T213452Z". */
 export const SOURCE_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 
-export const audioKey = (id: string) => `audio/${id}.m4a`;
-export const levelsKey = (id: string) => `levels/${id}.json`;
-export const transcriptKey = (id: string) => `transcripts/${id}.json`;
+// Files in R2: everything of a recording under its id, and the samples of voice profiles.
+export const audioKey = (recordingId: string) => `recordings/${recordingId}/audio`;
+/** Loudness of both channels, sent by the app; tells which voice is on the microphone. */
+export const levelsKey = (recordingId: string) => `recordings/${recordingId}/levels.json`;
+/** The words of the transcript with their timings: the only copy of what was said. */
+export const transcriptKey = (recordingId: string) => `recordings/${recordingId}/transcript.json`;
 /** The exact sample a speaker library profile was registered from (ElevenLabs cannot give it back). */
-export const profileSampleKey = (voiceId: string) => `samples/${voiceId}.aac`;
+export const profileSampleKey = (voiceId: string) => `voices/${voiceId}.aac`;
 
 /** `{"personId": "per_..."}` or `{"name": "..."}`, the way every "who is this" request names a person. */
 export type PersonRef = { personId: string } | { name: string };

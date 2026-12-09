@@ -1,46 +1,65 @@
 import CoreAudio
 import Foundation
 
-/// Persistent description of one recording, kept next to its raw tracks as session.json.
+/// Persistent description of one recording session, kept next to its raw tracks as session.json.
 /// It survives crashes, so an interrupted recording can be finished on the next launch.
+///
+/// A session is one continuous capture. It usually holds one call, but when you go from one call
+/// straight into the next, the same session keeps running and holds both; each call is saved as a
+/// recording of its own.
 struct SessionInfo: Codable {
-    struct Event: Codable {
-        /// Seconds since the recording started.
-        var at: Double
-        var what: String
+    struct Call: Codable {
+        var startedAt: Date
+        /// The Mac's clock when the call started, in seconds ahead of UTC. It is kept with the
+        /// call because the recording may be saved or sent later, in another time zone.
+        var utcOffsetSeconds: Int?
+        /// The app the call is in ("Zoom").
+        var app: String?
+        /// The name of the call as the call app shows it (Zoom's meeting topic, a Meet tab's title).
+        var title: String?
+        /// Set when the next call of the session began: the last moment this call was known to be on.
+        var endedAt: Date?
     }
 
     var id: String
+    /// The start of the raw tracks: every time in the session is measured from here.
     var startedAt: Date
     var endedAt: Date?
     var manual: Bool
-    var triggerApp: String?
-    var triggerBundleID: String?
-    var apps: [String] = []
-    var bundleIDs: [String] = []
-    var micDevices: [String] = []
-    /// Set once the call app has released the microphone: the last moment the call was known to be
-    /// going on (the release itself, or later while the call app kept playing audio). The recording
-    /// is trimmed a few seconds after it.
+    /// In order; the last one is the call going on now.
+    var calls: [Call]
+    /// Set once the call app has released the microphone: the last moment the current call was
+    /// known to be going on (the release itself, or later while the call app kept playing audio).
+    /// The recording is trimmed a few seconds after it.
     var micReleasedAt: Date?
     /// The user chose Stop and Save: keep the recording even if it is shorter than the minimum.
     var savedByUser: Bool?
-    /// The name of the call as the call app shows it (Zoom's meeting topic, a Meet tab's title).
-    var title: String?
-    var events: [Event] = []
 
     static let fileName = "session.json"
 
-    /// Session ids begin with the Mac's local time when the recording started: "20261207-223452-1A2B3C4D".
-    static let idDateFormat = "yyyyMMdd-HHmmss"
+    /// The id of a session, and of a recording, is when it started, in UTC: "20261207T213452Z".
+    /// It does not depend on the time zone the Mac is in, then or later.
+    static func id(for start: Date) -> String {
+        idFormatter.string(from: start)
+    }
 
-    /// The start time carried in a session id, or nil for an id of another form.
+    /// The start time carried in an id, or nil for an id of another form.
     static func startDate(fromID id: String) -> Date? {
-        guard id.count >= idDateFormat.count else { return nil }
+        idFormatter.date(from: String(id.prefix(16)))
+    }
+
+    private static let idFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = idDateFormat
-        return formatter.date(from: String(id.prefix(idDateFormat.count)))
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return formatter
+    }()
+
+    /// The Mac's clock at `date`, in seconds ahead of UTC, in the time zone the Mac is in now.
+    static func utcOffset(at date: Date) -> Int {
+        NSTimeZone.resetSystemTimeZone()  // the zone may have changed since the app started (travel)
+        return TimeZone.current.secondsFromGMT(for: date)
     }
 
     func save(to dir: URL) {
@@ -79,13 +98,21 @@ final class RecordingSession {
     let dir: URL
     let manual: Bool
     let startedAt: Date
-    let displayName: String
-    let triggerBundleID: String?
+    /// Main thread: a call of the session ended and the next one began (see `beginNextCall`).
+    var onNextCall: (() -> Void)?
 
+    /// The app of the current call ("Zoom"), for the menu and notifications.
+    var displayName: String { locked { info.calls.last?.app } ?? (manual ? "Manual recording" : "Call") }
+    /// The call's name, once found.
+    var title: String? { locked { info.calls.last?.title } }
+    /// The app that started the current call.
+    var triggerBundleID: String? { locked { _triggerBundleID } }
     var micDeviceName: String? { locked { _micDeviceName } }
     var isCapturingSystemAudio: Bool { locked { _systemActive } }
-    /// Bundle IDs of the call apps seen during this recording.
-    var callAppIDs: Set<String> { locked { Set(info.bundleIDs) } }
+    /// Bundle IDs of the call apps seen during the current call.
+    var callAppIDs: Set<String> { locked { _callAppIDs } }
+    /// The session as it is now, for saving a call that has ended while the session goes on.
+    var snapshot: SessionInfo { locked { info } }
 
     private let micWriter: TrackWriter
     private let systemWriter: TrackWriter
@@ -94,6 +121,8 @@ final class RecordingSession {
     private let lock = NSLock()
     private var info: SessionInfo
     private var stopped = false
+    private var _triggerBundleID: String?
+    private var _callAppIDs: Set<String> = []
     private var _micDeviceName: String?
     private var _systemActive = false
     private var pendingCalls: [MicUser] = []
@@ -122,31 +151,36 @@ final class RecordingSession {
     private var lastTitleCheck = Date.distantPast
     private var titleReading = false
     private var titleProblemNoted = false
+    /// What tells the current call from another one in the same app (see `CallTitle.Reading.key`).
+    private var callKey: String?
+    /// The microphone came back to the same app after a pause. If the app then shows another call
+    /// than before the pause, the pause was the border between two calls.
+    private var pause: (endedAt: Date, resumedAt: Date, key: String, until: Date)?
     private var observers: [NSObjectProtocol] = []  // main thread
 
-    init(root: URL, trigger: MicUser?, manual: Bool) throws {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = SessionInfo.idDateFormat
-        let startedAt = Date()
-        let id = "\(formatter.string(from: startedAt))-\(UUID().uuidString.prefix(8))"
+    /// After a pause of the microphone, how long to watch the call app for the name of another call.
+    private static let nextCallWatchSeconds: TimeInterval = 45
 
-        dir = Paths.inProgress(root: root).appendingPathComponent(id, isDirectory: true)
+    init(trigger: MicUser?, manual: Bool) throws {
+        let startedAt = Date()
+        var id = SessionInfo.id(for: startedAt)
+        if FileManager.default.fileExists(atPath: Paths.sessions.appendingPathComponent(id).path) {
+            id += "-\(UUID().uuidString.prefix(4))"
+        }
+        dir = Paths.sessions.appendingPathComponent(id, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.manual = manual
         self.startedAt = startedAt
-        displayName = trigger?.appName ?? (manual ? "Manual recording" : "Call")
-        triggerBundleID = trigger?.preferredBundleID
 
         let t0 = mach_absolute_time()
         micWriter = try TrackWriter(name: "mic", url: dir.appendingPathComponent(Self.micTrackName), t0HostTime: t0)
         systemWriter = try TrackWriter(name: "system", url: dir.appendingPathComponent(Self.systemTrackName), t0HostTime: t0)
 
         info = SessionInfo(id: id, startedAt: startedAt, manual: manual,
-                           triggerApp: trigger?.appName, triggerBundleID: trigger?.preferredBundleID)
+                           calls: [.init(startedAt: startedAt, utcOffsetSeconds: SessionInfo.utcOffset(at: startedAt), app: trigger?.appName)])
         if let trigger {
-            info.apps = [trigger.appName]
-            info.bundleIDs = [trigger.preferredBundleID]
+            _triggerBundleID = trigger.preferredBundleID
+            _callAppIDs = [trigger.preferredBundleID]
             pendingCalls = [trigger]
         }
         info.save(to: dir)
@@ -157,7 +191,7 @@ final class RecordingSession {
     func start() {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: AudioEvents.defaultOutputChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.addEvent("default output device changed")
+            self?.note("default output device changed")
             self?.scheduleSystem(rebuild: true)
         })
         observers.append(center.addObserver(forName: AudioEvents.defaultInputChanged, object: nil, queue: .main) { [weak self] _ in
@@ -166,7 +200,7 @@ final class RecordingSession {
         observers.append(center.addObserver(forName: AudioEvents.devicesChanged, object: nil, queue: .main) { [weak self] _ in
             self?.scheduleMic()
         })
-        addEvent(manual ? "manual recording started" : "recording started: \(displayName) is using the microphone")
+        note(manual ? "manual recording started" : "recording started: \(displayName) is using the microphone")
         scheduleSystem(rebuild: true)
         scheduleMic()
     }
@@ -185,30 +219,32 @@ final class RecordingSession {
         }
     }
 
-    /// The call's name, once found.
-    var title: String? { locked { info.title } }
-
     private func readTitle(bundleIDs: [String]) {
         guard !titleReading else { return }
         titleReading = true
         lastTitleCheck = Date()
         titleQueue.async {
             var seen: [String] = []
-            var found: String?
+            var found: CallTitle.Reading?
             for id in bundleIDs where found == nil { found = CallTitle.read(bundleID: id, seen: &seen) }
             let trusted = CallTitle.isTrusted
             DispatchQueue.main.async {
                 self.titleReading = false
                 guard !self.isStopped else { return }
+                if let pause = self.pause, Date() > pause.until { self.pause = nil }
                 if let found {
-                    if found != self.title {
-                        self.mutateInfo { $0.title = found }
-                        self.addEvent("call title: \(found)")
+                    if let pause = self.pause, CallTitle.isAnotherCall(found.key, than: pause.key) {
+                        // The app shows another call than before the microphone paused: two calls.
+                        self.beginNextCall(endedAt: pause.endedAt, startedAt: pause.resumedAt, trigger: nil, title: found.title)
+                    } else if found.title != nil, found.title != self.title {
+                        self.mutateInfo { $0.calls[$0.calls.count - 1].title = found.title }
+                        self.note("call title: \(found.title ?? "")")
                     }
+                    self.callKey = found.key
                 } else if self.title == nil, !self.titleProblemNoted {
                     // Once per recording, so the log shows what the windows were called.
                     self.titleProblemNoted = true
-                    self.addEvent(trusted
+                    self.note(trusted
                         ? "no call title found yet; windows: \(seen.isEmpty ? "none" : seen.joined(separator: " | "))"
                         : "call title not read: the Accessibility permission is off")
                 }
@@ -218,20 +254,55 @@ final class RecordingSession {
 
     func micReleased(at date: Date) {
         mutateInfo { $0.micReleasedAt = date }
-        addEvent("call app released the microphone")
+        note("call app released the microphone")
         micQueue.async {
             self.micWanted = false
             self.reconcileMic()
         }
     }
 
-    func micReacquired() {
+    /// The same call app took the microphone back. `endedAt` is the last moment the call was known
+    /// to be on before the pause. It is taken for the same call, unless the app soon shows the name
+    /// of another one: then the pause becomes the border between two calls (see `readTitle`).
+    func micReacquired(pausedAt endedAt: Date) {
+        let now = Date()
+        if let callKey {
+            pause = (endedAt, now, callKey, now.addingTimeInterval(Self.nextCallWatchSeconds))
+            lastTitleCheck = .distantPast  // look at the app's windows right away
+        }
         mutateInfo { $0.micReleasedAt = nil }
-        addEvent("microphone in use again")
+        note("microphone in use again")
         micQueue.async {
             self.micWanted = true
             self.reconcileMic()
         }
+    }
+
+    /// The current call ended at `endedAt` and another one began at `startedAt`, in the same
+    /// session: the raw tracks go on, and each call is saved as its own recording. `trigger` is the
+    /// app of the new call when it is another app than before.
+    func beginNextCall(endedAt: Date, startedAt: Date, trigger: MicUser?, title: String? = nil) {
+        pause = nil
+        if trigger != nil { callKey = nil }
+        titleProblemNoted = false
+        lastTitleCheck = .distantPast
+        locked {
+            let app = trigger?.appName ?? info.calls.last?.app
+            info.calls[info.calls.count - 1].endedAt = endedAt
+            info.calls.append(.init(startedAt: startedAt, utcOffsetSeconds: SessionInfo.utcOffset(at: startedAt), app: app, title: title))
+            info.micReleasedAt = nil
+            if let trigger {
+                _triggerBundleID = trigger.preferredBundleID
+                _callAppIDs = [trigger.preferredBundleID]
+            }
+        }
+        scheduleSave()
+        note("another call began\(title.map { ": \($0)" } ?? ""); the one before is saved on its own")
+        micQueue.async {
+            self.micWanted = true
+            self.reconcileMic()
+        }
+        onNextCall?()
     }
 
     /// The call app no longer holds the microphone but is still playing audio, so the call goes on
@@ -240,14 +311,10 @@ final class RecordingSession {
         mutateInfo { $0.micReleasedAt = date }
     }
 
-    func note(_ event: String) {
-        addEvent(event)
-    }
-
     /// The user chose Stop and Save: never discard this recording for being short.
     func markSavedByUser() {
         mutateInfo { $0.savedByUser = true }
-        addEvent("stopped and saved by the user")
+        note("stopped and saved by the user")
     }
 
     /// Stops capturing and closes both tracks, then calls `completion` on the main thread
@@ -292,7 +359,7 @@ final class RecordingSession {
             self.micWriter.finish()
             self.systemWriter.finish()
             self.mutateInfo { $0.endedAt = Date() }
-            self.addEvent("recording stopped")
+            self.note("recording stopped")
             self.saveQueue.sync { self.locked { self.info }.save(to: self.dir) }
             onClosed()
         }
@@ -350,14 +417,14 @@ final class RecordingSession {
 
         if desired == current && !stalled && !rateChanged { return }
         guard let desired else {
-            if mic != nil { addEvent("microphone capture paused") }
+            if mic != nil { note("microphone capture paused") }
             stopMic()
             return
         }
         // Switch devices immediately; retry the same device (failed or stalled) at most every 3 s.
         if desired == current || mic == nil, Date().timeIntervalSince(lastMicAttempt) < 3 { return }
         if desired == current {
-            addEvent(stalled ? "microphone capture stalled, restarting" : "microphone sample rate changed, restarting")
+            note(stalled ? "microphone capture stalled, restarting" : "microphone sample rate changed, restarting")
         }
 
         stopMic()
@@ -373,10 +440,7 @@ final class RecordingSession {
             }
             mic = capture
             locked { _micDeviceName = capture.deviceName }
-            mutateInfo { info in
-                if !info.micDevices.contains(capture.deviceName) { info.micDevices.append(capture.deviceName) }
-            }
-            addEvent("microphone: \(capture.deviceName) (\(Int(capture.sampleRate)) Hz)")
+            note("microphone: \(capture.deviceName) (\(Int(capture.sampleRate)) Hz)")
         } catch {
             Log.error("Could not record from \(CA.deviceName(desired)): \(error)")
         }
@@ -463,7 +527,7 @@ final class RecordingSession {
             tap = newTap
             system = capture
             locked { _systemActive = true }
-            addEvent("system audio capture \(reason) (\(Int(capture.sampleRate)) Hz)")
+            note("system audio capture \(reason) (\(Int(capture.sampleRate)) Hz)")
         } catch {
             newTap.destroy()
             Log.error("Could not capture system audio: \(error)")
@@ -505,19 +569,8 @@ final class RecordingSession {
     }
 
     private func noteApp(_ user: MicUser) {
-        let isNew: Bool = locked {
-            var changed = false
-            if !info.apps.contains(user.appName) {
-                info.apps.append(user.appName)
-                changed = true
-            }
-            if !info.bundleIDs.contains(user.preferredBundleID) {
-                info.bundleIDs.append(user.preferredBundleID)
-                changed = true
-            }
-            return changed
-        }
-        if isNew { addEvent("\(user.appName) is using the microphone") }
+        let isNew = locked { _callAppIDs.insert(user.preferredBundleID).inserted }
+        if isNew { note("\(user.appName) is using the microphone") }
     }
 
     private func mutateInfo(_ change: (inout SessionInfo) -> Void) {
@@ -525,14 +578,9 @@ final class RecordingSession {
         scheduleSave()
     }
 
-    private func addEvent(_ what: String) {
-        let id: String = locked {
-            let at = (Date().timeIntervalSince(info.startedAt) * 10).rounded() / 10
-            info.events.append(.init(at: at, what: what))
-            return info.id
-        }
-        scheduleSave()
-        Log.info("[session \(id)] \(what)")
+    /// What happens during a session goes to the log, under the session's id.
+    func note(_ what: String) {
+        Log.info("[session \(dir.lastPathComponent)] \(what)")
     }
 
     /// Writes the latest session.json in the background; saves never run concurrently.

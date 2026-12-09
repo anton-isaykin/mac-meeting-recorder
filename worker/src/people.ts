@@ -1,25 +1,26 @@
 // People: everyone heard in calls, with their ElevenLabs speaker library profiles.
 import { HttpError } from './http.ts';
 import type { AppEnv } from './http.ts';
-import { refreshTranscripts } from './recordings.ts';
-import { displayName, getPerson, nameKey, recordingsOf } from './store.ts';
+import { displayName, getPerson, nameKey } from './store.ts';
+import { localStart } from './time.ts';
 
 export async function listPeople(env: AppEnv) {
   const { results: people } = await env.DB.prepare(
     `SELECT p.id, p.name, p.is_me AS isMe, p.name_source AS nameSource,
             COUNT(DISTINCT rs.recording_id) AS recordings,
-            MAX(COALESCE(r.started_at, r.created_at)) AS lastHeard
+            MAX(r.started_at) AS lastHeard,
+            r.utc_offset_minutes AS offset  -- of that latest recording: SQLite takes bare columns from the MAX row
      FROM people p
      LEFT JOIN recording_speakers rs ON rs.person_id = p.id
      LEFT JOIN recordings r ON r.id = rs.recording_id
      GROUP BY p.id ORDER BY p.is_me DESC, lastHeard DESC`,
-  ).all<{ id: string; name: string | null; isMe: number; nameSource: string | null; recordings: number; lastHeard: string | null }>();
+  ).all<{ id: string; name: string | null; isMe: number; nameSource: string | null; recordings: number; lastHeard: string | null; offset: number | null }>();
   const { results: voices } = await env.DB.prepare(
-    `SELECT id, person_id AS personId, recording_id AS recordingId, sample_seconds AS sampleSeconds, created_at AS createdAt
-     FROM voices ORDER BY created_at`,
-  ).all<{ id: string; personId: string; recordingId: string | null; sampleSeconds: number | null; createdAt: string }>();
-  return people.map((p) => ({
+    `SELECT id, person_id AS personId, recording_id AS recordingId, sample_seconds AS sampleSeconds FROM voices ORDER BY rowid`,
+  ).all<{ id: string; personId: string; recordingId: string | null; sampleSeconds: number | null }>();
+  return people.map(({ offset, ...p }) => ({
     ...p,
+    lastHeard: p.lastHeard === null ? null : localStart(p.lastHeard, offset ?? 0),
     isMe: p.isMe === 1,
     displayName: displayName({ id: p.id, name: p.name, isMe: p.isMe === 1 }, ''),
     voices: voices.filter((v) => v.personId === p.id),
@@ -33,7 +34,6 @@ export async function renamePerson(env: AppEnv, personId: string, name: string) 
   await env.DB.prepare(`UPDATE people SET name = ?, name_key = ?, name_source = 'user' WHERE id = ?`)
     .bind(name.trim(), nameKey(name), personId)
     .run();
-  await refreshTranscripts(env, await recordingsOf(env.DB, personId));
   console.log(`Person ${personId} is now "${name.trim()}"`);
   return getPerson(env.DB, personId);
 }
@@ -55,7 +55,6 @@ export async function mergePerson(env: AppEnv, personId: string, into: string) {
     env.DB.prepare('UPDATE voices SET person_id = ? WHERE person_id = ?').bind(into, personId),
     env.DB.prepare('DELETE FROM people WHERE id = ?').bind(personId),
   ]);
-  await refreshTranscripts(env, await recordingsOf(env.DB, into));
   console.log(`Person ${personId} merged into ${into}`);
   return getPerson(env.DB, into);
 }

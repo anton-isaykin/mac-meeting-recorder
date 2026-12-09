@@ -5,10 +5,11 @@ import {
   formatDialogue,
   formatTimestamp,
   isAnonymousLabel,
+  fromStoredWords,
   pickMe,
-  relabel,
   sampleSpans,
   speakerStats,
+  toStoredWords,
 } from '../src/dialogue.ts';
 import type { Levels, SttWord } from '../src/dialogue.ts';
 
@@ -41,13 +42,44 @@ test('consecutive words of one voice form one utterance', () => {
   ]);
 });
 
-test('audio events without a speaker stay with the current voice', () => {
+test('sound events are not part of the dialogue', () => {
   const words: SttWord[] = [
     w('Funny', 0, 0.5, 'speaker_0'),
     sp(0.5),
     { text: '(laughter)', start: 0.6, end: 1.2, type: 'audio_event', speaker_id: null },
+    sp(1.2),
+    w('indeed.', 1.3, 1.8, 'speaker_0'),
+    sp(1.8),
+    { text: '(typing)', start: 2, end: 3, type: 'audio_event', speaker_id: 'speaker_1' },
   ];
-  assert.equal(buildUtterances(words)[0].text, 'Funny (laughter)');
+  assert.deepEqual(buildUtterances(words), [{ label: 'speaker_0', start: 0, end: 1.8, text: 'Funny indeed.' }]);
+});
+
+test('the kept words give back the same dialogue, sound events and timings', () => {
+  const words: SttWord[] = [
+    w('Hi', 3.04, 3.4, 'speaker_0'),
+    sp(3.4),
+    w('there.', 3.5, 4, 'speaker_0'),
+    sp(4),
+    { text: '(laughter)', start: 4.1, end: 4.2, type: 'audio_event', speaker_id: null },
+    sp(4.2),
+    w('Hello', 4.26, 5, 'voi_1xagMG9f3J'),
+  ];
+  const kept = toStoredWords(words);
+  assert.deepEqual(kept, [
+    ['speaker_0', 3.04, 3.4, 'Hi '],
+    ['speaker_0', 3.5, 4, 'there. '],
+    [null, 4.1, 4.2, '(laughter)'],
+    ['voi_1xagMG9f3J', 4.26, 5, 'Hello'],
+  ]);
+  const back = fromStoredWords(JSON.parse(JSON.stringify(kept)));
+  assert.deepEqual(buildUtterances(back), [
+    { label: 'speaker_0', start: 3.04, end: 4, text: 'Hi there.' },
+    { label: 'voi_1xagMG9f3J', start: 4.26, end: 5, text: 'Hello' },
+  ]);
+  assert.deepEqual(sampleSpans(back, 'speaker_0', 55), sampleSpans(words, 'speaker_0', 55));
+  assert.deepEqual(fromStoredWords('not words'), []);
+  assert.deepEqual(fromStoredWords([['speaker_0', '3', 4, 'Hi'], 5]), []);
 });
 
 test('the voice on the microphone channel is me, in a group call', () => {
@@ -163,12 +195,3 @@ test('a sound event interrupts a monologue', () => {
   assert.ok(start >= 0 && end <= 29.2, `${start}-${end}`);
 });
 
-test('relabeling makes the transcript look as if the library had recognized the voice', () => {
-  const stt = { words: [w('Hi', 0, 1, 'speaker_2'), w('Yo', 1, 2, 'speaker_0'), sp(2)] };
-  const out = relabel(stt, 'speaker_2', 'person-7');
-  assert.deepEqual(
-    out.words.map((x) => x.speaker_id),
-    ['person-7', 'speaker_0', null],
-  );
-  assert.equal(stt.words[0].speaker_id, 'speaker_2'); // the original is untouched
-});

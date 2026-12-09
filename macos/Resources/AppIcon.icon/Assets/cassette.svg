@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The cassette shell: a window for the reels, the tape opening at the bottom, four screws. -->
+  <path fill="#FFFFFF" fill-rule="evenodd" d="
+    M214 262 H810 A72 72 0 0 1 882 334 V690 A72 72 0 0 1 810 762 H214 A72 72 0 0 1 142 690 V334 A72 72 0 0 1 214 262 Z
+    M352 372 H672 A90 90 0 0 1 672 552 H352 A90 90 0 0 1 352 372 Z
+    M352 646 H672 L708 724 H316 Z
+    M196 316 m-16 0 a16 16 0 1 0 32 0 a16 16 0 1 0 -32 0 Z
+    M828 316 m-16 0 a16 16 0 1 0 32 0 a16 16 0 1 0 -32 0 Z
+    M196 708 m-16 0 a16 16 0 1 0 32 0 a16 16 0 1 0 -32 0 Z
+    M828 708 m-16 0 a16 16 0 1 0 32 0 a16 16 0 1 0 -32 0 Z
+    M432 685 m-14 0 a14 14 0 1 0 28 0 a14 14 0 1 0 -28 0 Z
+    M592 685 m-14 0 a14 14 0 1 0 28 0 a14 14 0 1 0 -28 0 Z"/>
+</svg>

@@ -1,7 +1,9 @@
 // D1 access: recordings, the voices found in them, and the people those voices belong to.
-import { buildUtterances, formatDialogue, formatTimestamp, isAnonymousLabel, pickMe, speakerStats } from './dialogue.ts';
-import type { Levels, SttResponse, Utterance } from './dialogue.ts';
+import { buildUtterances, formatDialogue, formatTimestamp, fromStoredWords, isAnonymousLabel, pickMe, speakerStats, toStoredWords } from './dialogue.ts';
+import type { Levels, SttResponse, SttWord } from './dialogue.ts';
+import { transcriptKey } from './http.ts';
 import { newId } from './ids.ts';
+import { localStart } from './time.ts';
 
 export interface PersonRow {
   id: string;
@@ -12,29 +14,28 @@ export interface PersonRow {
 
 export interface RecordingRow {
   id: string;
-  /** The app's id for the recording; the files in R2 are named after it. */
-  source_id: string;
-  file: string | null;
+  /** The macOS app's id for the recording; null when it was uploaded in the browser. */
+  source_id: string | null;
+  /** When the call started, in UTC. */
+  started_at: string;
+  /** The clock where the call was recorded, in minutes ahead of UTC. */
+  utc_offset_minutes: number;
+  duration_seconds: number | null;
   app: string | null;
   /** The call's name ("Weekly sync"). */
   title: string | null;
-  started_at: string | null;
-  duration_seconds: number | null;
-  audio_bytes: number | null;
   status: string;
   error: string | null;
   language: string | null;
-  transcription_id: string | null;
-  transcript: string | null;
   /** What transcribing it cost so far, in US dollars; null when unknown. */
   transcription_cost_usd: number | null;
-  /** The JSON the recording came with (the app's sidecar, or the upload form's fields). */
-  metadata: string | null;
   updated_at: string;
 }
 
 export interface SpeakerView {
   label: string;
+  /** The voice's profile in the speaker library; null: ElevenLabs does not know it, it can be named and registered. */
+  voiceId: string | null;
   personId: string | null;
   name: string;
   /** False while the person is only known as "Me" / "Unnamed person", or there is no person yet. */
@@ -44,8 +45,6 @@ export interface SpeakerView {
   micShare: number | null;
   words: number;
   seconds: number;
-  /** ElevenLabs did not recognize this voice (speaker_N): it can be named and registered. */
-  anonymous: boolean;
 }
 
 /** Voices with less speech than this are noise of the diarization and do not get a person. */
@@ -81,13 +80,10 @@ export async function meId(db: D1Database): Promise<string> {
 }
 
 /** The one person called `name`, or null if none or several. */
-export async function findByName(db: D1Database, name: string, includeMe: boolean): Promise<string | null> {
+export async function findByName(db: D1Database, name: string): Promise<string | null> {
   const key = nameKey(name);
   if (!key) return null;
-  const { results } = await db
-    .prepare('SELECT id FROM people WHERE name_key = ? AND (? OR is_me = 0)')
-    .bind(key, includeMe ? 1 : 0)
-    .all<{ id: string }>();
+  const { results } = await db.prepare('SELECT id FROM people WHERE name_key = ?').bind(key).all<{ id: string }>();
   return results.length === 1 ? results[0].id : null;
 }
 
@@ -107,7 +103,7 @@ export async function createPerson(db: D1Database, name: string | null, source: 
 export function removeOrphansStatement(db: D1Database): D1PreparedStatement {
   return db.prepare(
     `DELETE FROM people
-     WHERE is_me = 0 AND (name_source IS NULL OR name_source IN ('inferred', 'library'))
+     WHERE is_me = 0 AND (name_source IS NULL OR name_source = 'library')
        AND id NOT IN (SELECT person_id FROM recording_speakers WHERE person_id IS NOT NULL)
        AND id NOT IN (SELECT person_id FROM voices)`,
   );
@@ -117,26 +113,31 @@ export function removeOrphansStatement(db: D1Database): D1PreparedStatement {
 export type LibraryNames = () => Promise<Map<string, string>>;
 
 /**
- * Stores who the voices of a transcript are, then the dialogue as text:
- * a voice the speaker library recognized belongs to the person of that voice profile; the voice on
- * the microphone is you; any other voice stays unnamed until it is named (see the recording's page).
+ * Stores what a transcription found: the words (R2, the only copy of what was said), and who the
+ * voices are (D1). A voice the speaker library recognized belongs to the person of that voice
+ * profile; the voice on the microphone is you; any other voice stays unnamed until it is named (see
+ * the recording's page). Nothing else of the ElevenLabs answer is kept.
  */
 export async function saveTranscript(
-  db: D1Database,
+  env: { DB: D1Database; FILES: R2Bucket },
   recordingId: string,
   stt: SttResponse,
   levels: Levels | null,
   library: LibraryNames,
 ): Promise<void> {
-  const stats = speakerStats(stt.words, levels);
+  const db = env.DB;
+  const words = toStoredWords(stt.words);
+  const stats = speakerStats(fromStoredWords(words), levels);
   const meLabel = pickMe(stats);
   const statements: D1PreparedStatement[] = [
     db.prepare('DELETE FROM recording_speakers WHERE recording_id = ?').bind(recordingId),
   ];
   for (const s of stats) {
     let personId: string | null = null;
+    let voiceId: string | null = null;
     let match: string;
     if (!isAnonymousLabel(s.label)) {
+      voiceId = s.label;
       personId = await libraryPerson(db, s.label, s.label === meLabel, library);
       match = 'library';
     } else if (s.label === meLabel) {
@@ -148,23 +149,35 @@ export async function saveTranscript(
     statements.push(
       db
         .prepare(
-          `INSERT INTO recording_speakers (recording_id, label, person_id, match, mic_share, words, seconds)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO recording_speakers (recording_id, label, voice_id, person_id, match, mic_share, words, seconds)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(recordingId, s.label, personId, match, roundShare(s.micShare), s.words, s.seconds),
+        .bind(recordingId, s.label, voiceId, personId, match, roundShare(s.micShare), s.words, s.seconds),
     );
   }
   statements.push(
     db
       .prepare(
-        `UPDATE recordings SET status = 'transcribed', error = NULL, language = ?, transcription_id = ?,
-         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`,
+        `UPDATE recordings SET status = 'transcribed', error = NULL, language = ?,
+         duration_seconds = COALESCE(duration_seconds, ?), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`,
       )
-      .bind(stt.language_code ?? null, stt.transcription_id ?? null, recordingId),
+      .bind(stt.language_code ?? null, stt.audio_duration_secs ?? null, recordingId),
     removeOrphansStatement(db),
   );
+  // The words first: a recording marked as transcribed always has them.
+  await env.FILES.put(transcriptKey(recordingId), JSON.stringify(words), { httpMetadata: { contentType: 'application/json' } });
   await db.batch(statements);
-  await writeTranscript(db, recordingId, stt);
+}
+
+/** The words of a recording's transcript; null when it has none (not transcribed yet). */
+export async function storedWords(files: R2Bucket, recordingId: string): Promise<SttWord[] | null> {
+  const stored = await files.get(transcriptKey(recordingId));
+  if (!stored) return null;
+  try {
+    return fromStoredWords(await stored.json());
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -190,41 +203,27 @@ async function libraryPerson(db: D1Database, voiceId: string, onMic: boolean, li
         .run();
     }
   } else {
-    personId = (name ? await findByName(db, name, true) : null) ?? (await createPerson(db, name ?? voiceId, 'library'));
+    personId = (name ? await findByName(db, name) : null) ?? (await createPerson(db, name ?? voiceId, 'library'));
   }
   await db.prepare('INSERT INTO voices (id, person_id) VALUES (?, ?) ON CONFLICT DO NOTHING').bind(voiceId, personId).run();
   return personId;
 }
 
-/** Writes the dialogue of a recording as text, with the current names of its voices. */
-export async function writeTranscript(db: D1Database, recordingId: string, stt: SttResponse): Promise<void> {
-  const text = formatDialogue(...(await namedUtterances(db, recordingId, stt)));
-  await db.prepare('UPDATE recordings SET transcript = ? WHERE id = ?').bind(text, recordingId).run();
-}
-
-/** The utterances of a transcript and the current name of every voice in them. */
-export async function namedUtterances(
-  db: D1Database,
-  recordingId: string,
-  stt: SttResponse,
-): Promise<[Utterance[], Map<string, string>]> {
-  const speakers = await speakersOf(db, recordingId);
+/**
+ * The dialogue of a recording: turns with the current name of each voice (names are never written
+ * into the transcript, so renaming a person changes nothing stored), and the same as plain text.
+ */
+export function dialogueOf(words: SttWord[], speakers: SpeakerView[]): { turns: { label: string; name: string; start: number; text: string }[]; text: string } {
+  const utterances = buildUtterances(words);
   const names = new Map(speakers.map((s) => [s.label, s.name]));
-  const utterances = buildUtterances(stt.words);
-  // A label with only sounds (e.g. typing) has no row in recording_speakers but still gets a name.
-  for (const u of utterances) {
-    if (!names.has(u.label)) names.set(u.label, displayName({ id: null, name: null, isMe: false }, u.label));
+  // A voice without a row in recording_speakers (it should have one) still gets a name.
+  for (const { label } of utterances) {
+    if (!names.has(label)) names.set(label, displayName({ id: null, name: null, isMe: false }, label));
   }
-  return [utterances, names];
-}
-
-/** Recordings in which this person speaks: their transcripts show the person's name. */
-export async function recordingsOf(db: D1Database, personId: string): Promise<string[]> {
-  const { results } = await db
-    .prepare('SELECT DISTINCT recording_id FROM recording_speakers WHERE person_id = ?')
-    .bind(personId)
-    .all<{ recording_id: string }>();
-  return results.map((r) => r.recording_id);
+  return {
+    turns: utterances.map((u) => ({ label: u.label, name: names.get(u.label)!, start: Math.round(u.start * 10) / 10, text: u.text })),
+    text: formatDialogue(utterances, names),
+  };
 }
 
 function roundShare(share: number | null): number | null {
@@ -234,13 +233,14 @@ function roundShare(share: number | null): number | null {
 export async function speakersOf(db: D1Database, recordingId: string): Promise<SpeakerView[]> {
   const { results } = await db
     .prepare(
-      `SELECT rs.label, rs.person_id, rs.match, rs.mic_share, rs.words, rs.seconds, p.name, p.is_me
+      `SELECT rs.label, rs.voice_id, rs.person_id, rs.match, rs.mic_share, rs.words, rs.seconds, p.name, p.is_me
        FROM recording_speakers rs LEFT JOIN people p ON p.id = rs.person_id
        WHERE rs.recording_id = ? ORDER BY rs.words DESC`,
     )
     .bind(recordingId)
     .all<{
       label: string;
+      voice_id: string | null;
       person_id: string | null;
       match: string;
       mic_share: number | null;
@@ -253,6 +253,7 @@ export async function speakersOf(db: D1Database, recordingId: string): Promise<S
     const isMe = r.is_me === 1;
     return {
       label: r.label,
+      voiceId: r.voice_id,
       personId: r.person_id,
       name: displayName({ id: r.person_id, name: r.name, isMe }, r.label),
       named: r.name !== null,
@@ -261,7 +262,6 @@ export async function speakersOf(db: D1Database, recordingId: string): Promise<S
       micShare: r.mic_share,
       words: r.words,
       seconds: r.seconds,
-      anonymous: isAnonymousLabel(r.label),
     };
   });
 }
@@ -276,11 +276,11 @@ export const MATCH_NOTES: Record<string, string> = {
 };
 
 /** The recording as console text: a header, the voices with their person ids, the dialogue. */
-export async function renderRecording(db: D1Database, recording: RecordingRow, origin: string): Promise<string> {
-  const speakers = await speakersOf(db, recording.id);
+export function renderRecording(recording: RecordingRow, speakers: SpeakerView[], words: SttWord[] | null, origin: string): string {
+  // The clock of the place the call was recorded in: "2026-12-07 22:34 +01:00".
+  const start = localStart(recording.started_at, recording.utc_offset_minutes);
   const title = [
-    // Kept in UTC; the interface shows it in the viewer's zone.
-    recording.started_at ? `${recording.started_at.replace('T', ' ').slice(0, 16)} UTC` : recording.id,
+    `${start.slice(0, 10)} ${start.slice(11, 16)} ${start.slice(19)}`,
     recording.app,
     recording.duration_seconds ? formatTimestamp(recording.duration_seconds) : null,
     recording.language,
@@ -296,9 +296,8 @@ export async function renderRecording(db: D1Database, recording: RecordingRow, o
     lines.push(`  ${s.name}${id}, ${s.label}: ${MATCH_NOTES[s.match] ?? s.match}; ${s.words} words${share}`);
   }
   if (speakers.length === 0) lines.push('  (nobody spoke)');
-  const transcript =
-    recording.transcript ?? (recording.status === 'transcribed' ? '(run POST /recordings/:id/rebuild)' : '(not transcribed)');
-  lines.push('', transcript || '(no speech recognized)', '');
+  const text = words === null ? '(not transcribed)' : dialogueOf(words, speakers).text || '(no speech recognized)';
+  lines.push('', text, '');
   if (speakers.some((s) => s.match === 'unknown')) lines.push(`Name the unknown voices: ${origin}/voices`);
   else if (speakers.some((s) => s.match === 'me')) lines.push(`Your voice is not in the speaker library yet: ${origin}/voices`);
   return lines.join('\n');

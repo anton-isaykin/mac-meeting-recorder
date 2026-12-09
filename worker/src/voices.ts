@@ -1,26 +1,19 @@
 // Voices and the ElevenLabs speaker library: naming a voice of a recording (which registers an
 // unknown voice in the library), the audio samples, and linking library profiles to people.
-import { SAMPLE_MIN_SPEECH_SECONDS, isAnonymousLabel, relabel, sampleSpans } from './dialogue.ts';
-import type { SttResponse } from './dialogue.ts';
-import {
-  LIBRARY_SAMPLE_MAX_SECONDS,
-  LIBRARY_SAMPLE_MIN_SECONDS,
-  LibraryError,
-  addToLibrary,
-  listLibrary,
-  removeFromLibrary,
-} from './elevenlabs.ts';
-import { HttpError, audioKey, profileSampleKey, transcriptKey } from './http.ts';
+import { SAMPLE_MIN_SPEECH_SECONDS, sampleSpans } from './dialogue.ts';
+import { LIBRARY_SAMPLE_MAX_SECONDS, LIBRARY_SAMPLE_MIN_SECONDS, LibraryError, addToLibrary, listLibrary, removeFromLibrary } from './elevenlabs.ts';
+import { HttpError, audioKey, profileSampleKey } from './http.ts';
 import { newId } from './ids.ts';
+import { localStart } from './time.ts';
 import type { AppEnv, PersonRef } from './http.ts';
 import { Mp4Error, frameSeconds, framesInSpans, readAacTrack, readAdts, silenceFrames } from './mp4.ts';
-import { refreshTranscripts, requireRecording, storedLevels, storedTranscript, transcriptResult } from './recordings.ts';
+import { requireRecording, storedLevels, transcriptResult } from './recordings.ts';
 import type { TranscriptResult } from './recordings.ts';
-import { createPerson, displayName, findByName, getPerson, removeOrphansStatement, speakersOf, writeTranscript } from './store.ts';
+import { createPerson, displayName, findByName, getPerson, nameKey, removeOrphansStatement, speakersOf, storedWords } from './store.ts';
 
 /** Shorter samples are padded with silence to this length, because the library wants more than 10 seconds. */
 const SAMPLE_TARGET_SECONDS = LIBRARY_SAMPLE_MIN_SECONDS + 1.5;
-/** Leaves room under the library's 60-second limit for the frames around the speech. */
+/** A voice sample leaves room under the library's 60-second limit for the frames around the speech. */
 const SAMPLE_MAX_SPEECH_SECONDS = LIBRARY_SAMPLE_MAX_SECONDS - 5;
 
 /** The person a request means: an existing one by id, or the one with that name, or a new one. */
@@ -29,48 +22,80 @@ export async function resolvePerson(env: AppEnv, ref: PersonRef): Promise<string
     if (!(await getPerson(env.DB, ref.personId))) throw new HttpError(404, `No person ${ref.personId}`);
     return ref.personId;
   }
-  return (await findByName(env.DB, ref.name, true)) ?? (await createPerson(env.DB, ref.name, 'user'));
+  return (await findByName(env.DB, ref.name)) ?? (await createPerson(env.DB, ref.name, 'user'));
 }
 
 /**
- * Says who a voice of one recording is. A voice ElevenLabs did not recognize (speaker_N) is
- * registered in the speaker library from a sample of this recording, and the stored transcript is
- * relabeled as if ElevenLabs had recognized it, so it looks the same as one recognized in a later call.
+ * Says who a voice of one recording is. A voice without a profile in the speaker library (one
+ * ElevenLabs did not recognize, or whose profile was deleted) is registered there from its sample
+ * in this recording, so later calls recognize it.
+ *
+ * A voice that has a profile and is said to be somebody else: when the profile was made from this
+ * very voice (it was named here before, wrongly), the profile moves to the new person, with every
+ * recording it was recognized in. Otherwise ElevenLabs took the voice for a profile it is not: the
+ * voice leaves that profile and is registered as the new person's.
  */
 export async function assignSpeaker(env: AppEnv, id: string, label: string, ref: PersonRef, url: URL): Promise<TranscriptResult> {
-  const speaker = await env.DB.prepare('SELECT match FROM recording_speakers WHERE recording_id = ? AND label = ?')
+  await requireRecording(env, id);
+  const speaker = await env.DB.prepare(
+    `SELECT rs.voice_id, rs.match, rs.person_id, v.person_id AS profile_person, v.recording_id AS profile_recording
+     FROM recording_speakers rs LEFT JOIN voices v ON v.id = rs.voice_id WHERE rs.recording_id = ? AND rs.label = ?`,
+  )
     .bind(id, label)
-    .first<{ match: string }>();
+    .first<{ voice_id: string | null; match: string; person_id: string | null; profile_person: string | null; profile_recording: string | null }>();
   if (!speaker) throw new HttpError(404, `Recording ${id} has no voice ${label}`);
-  const recording = await requireRecording(env, id);
   const voiceName = (await speakersOf(env.DB, id)).find((s) => s.label === label)?.name ?? label;
-  const personId = await resolvePerson(env, ref);
+  const personId = (await nameMe(env, speaker.person_id, ref)) ?? (await resolvePerson(env, ref));
 
-  let stt = await storedTranscript(env, recording);
-  // A voice whose own profile was deleted (with its person) is registered again, like an unknown one.
-  const profileGone =
-    label.startsWith('voi_') && !(await env.DB.prepare('SELECT 1 FROM voices WHERE id = ?').bind(label).first());
-  const outcome: VoiceOutcome = isAnonymousLabel(label) || profileGone
-    ? await registerVoice(env, recording.source_id, id, label, personId, stt)
-    : { kind: 'kept' };
-  // The voice gets a library label when it was registered now, or when the library already has
-  // this person's voice and refused a second, too similar profile.
-  const newLabel = outcome.kind === 'registered' || outcome.kind === 'known' ? outcome.voiceId : null;
-  if (newLabel) {
-    stt = relabel(stt, label, newLabel);
-    await env.FILES.put(transcriptKey(recording.source_id), JSON.stringify(stt));
+  let outcome: VoiceOutcome;
+  if (speaker.voice_id !== null && speaker.profile_person === personId) {
+    outcome = { kind: 'kept' };
+  } else if (speaker.voice_id !== null && speaker.profile_person !== null && speaker.profile_recording === id && speaker.match === 'enrolled') {
+    await linkProfile(env, speaker.voice_id, { personId });
+    outcome = { kind: 'moved', voiceId: speaker.voice_id };
+  } else {
+    outcome = await registerVoice(env, id, label, personId);
   }
+  // The voice has a profile when it kept its own, was registered now, or when the library already
+  // has this person's voice and refused a second, too similar profile.
+  const keeps = outcome.kind === 'kept' || outcome.kind === 'moved';
+  const voiceId = keeps ? speaker.voice_id : outcome.kind === 'registered' || outcome.kind === 'known' ? outcome.voiceId : null;
+  const match = keeps && speaker.match !== 'unknown' && speaker.match !== 'me' ? speaker.match : outcome.kind === 'registered' ? 'enrolled' : 'manual';
   await env.DB.batch([
-    env.DB.prepare(
-      `UPDATE recording_speakers SET label = ?, person_id = ?, match = ? WHERE recording_id = ? AND label = ?`,
-    ).bind(newLabel ?? label, personId, outcome.kind === 'registered' ? 'enrolled' : 'manual', id, label),
+    env.DB.prepare(`UPDATE recording_speakers SET voice_id = ?, person_id = ?, match = ? WHERE recording_id = ? AND label = ?`).bind(
+      voiceId,
+      personId,
+      match,
+      id,
+      label,
+    ),
     removeOrphansStatement(env.DB),
   ]);
   const person = (await getPerson(env.DB, personId))!;
   const note = outcomeNote(outcome, voiceName, displayName({ id: person.id, name: person.name, isMe: person.is_me === 1 }, label));
-  await writeTranscript(env.DB, id, stt);
   console.log(`Recording ${id}: ${label} is person ${personId}; ${note}`);
   return transcriptResult(env, id, url, note);
+}
+
+/**
+ * Typing a new name for the voice on the microphone, while you have no name yet, names you: it
+ * does not make another person next to "Me". Returns your id then, otherwise null.
+ */
+async function nameMe(env: AppEnv, currentPersonId: string | null, ref: PersonRef): Promise<string | null> {
+  if (!('name' in ref) || currentPersonId === null) return null;
+  const current = await getPerson(env.DB, currentPersonId);
+  if (!current?.is_me || current.name !== null || (await findByName(env.DB, ref.name)) !== null) return null;
+  await env.DB.prepare(`UPDATE people SET name = ?, name_key = ?, name_source = 'user' WHERE id = ?`).bind(ref.name, nameKey(ref.name), current.id).run();
+  return current.id;
+}
+
+/**
+ * Where a voice of a recording speaks alone most cleanly (see `sampleSpans`), worked out from the
+ * transcript's word timings and the channel levels.
+ */
+async function sampleOf(env: AppEnv, recordingId: string, label: string): Promise<[number, number][]> {
+  const [words, levels] = await Promise.all([storedWords(env.FILES, recordingId), storedLevels(env, recordingId)]);
+  return words ? sampleSpans(words, label, SAMPLE_MAX_SPEECH_SECONDS, levels) : [];
 }
 
 type VoiceOutcome =
@@ -82,7 +107,9 @@ type VoiceOutcome =
   | { kind: 'conflict'; voiceId: string; owner: string }
   /** The voice says too little on its own to register it. */
   | { kind: 'short' }
-  /** The voice already had a library label. */
+  /** The profile made from this voice now belongs to the person. */
+  | { kind: 'moved'; voiceId: string }
+  /** The voice already has a profile of this person. */
   | { kind: 'kept' };
 
 /** What happened, for the interface and the log: "Voice 1 is now Maria; added to ElevenLabs, …". */
@@ -100,6 +127,8 @@ function outcomeNote(outcome: VoiceOutcome, voiceName: string, personName: strin
       );
     case 'short':
       return say(`not added to ElevenLabs: less than ${SAMPLE_MIN_SPEECH_SECONDS} s of this voice speaking alone`);
+    case 'moved':
+      return say(`the ElevenLabs profile made from this voice (${outcome.voiceId}) is theirs now, in every recording it was recognized in`);
     case 'kept':
       return voiceName === personName ? `${personName}: saved.` : `${voiceName} is now ${personName}.`;
   }
@@ -108,13 +137,11 @@ function outcomeNote(outcome: VoiceOutcome, voiceName: string, personName: strin
 /** Cuts the speech of one voice out of the recording and registers it as a new profile of the person. */
 async function registerVoice(
   env: AppEnv,
-  sourceId: string,
   recordingId: string,
   label: string,
   personId: string,
-  stt: SttResponse,
 ): Promise<VoiceOutcome> {
-  const sample = await cutSample(env, sourceId, stt, label, SAMPLE_TARGET_SECONDS);
+  const sample = await cutSample(env, recordingId, await sampleOf(env, recordingId, label), SAMPLE_TARGET_SECONDS);
   if (!sample || sample.speechSeconds < SAMPLE_MIN_SPEECH_SECONDS) return { kind: 'short' };
 
   const person = (await getPerson(env.DB, personId))!;
@@ -131,8 +158,8 @@ async function registerVoice(
       if (similar) return similarOutcome(env, similar, personId);
       throw new HttpError(502, `Could not register the voice: ${error.message}`);
     }
-    await env.DB.prepare('INSERT INTO voices (id, person_id, recording_id, label, sample_seconds) VALUES (?, ?, ?, ?, ?)')
-      .bind(voiceId, personId, recordingId, label, Math.round(sample.speechSeconds * 10) / 10)
+    await env.DB.prepare('INSERT INTO voices (id, person_id, recording_id, sample_seconds) VALUES (?, ?, ?, ?)')
+      .bind(voiceId, personId, recordingId, Math.round(sample.speechSeconds * 10) / 10)
       .run();
     await env.FILES.put(profileSampleKey(voiceId), sample.bytes, { httpMetadata: { contentType: 'audio/aac' } });
     return { kind: 'registered', voiceId, seconds: sample.speechSeconds };
@@ -155,8 +182,8 @@ async function similarOutcome(env: AppEnv, voiceId: string, personId: string): P
 
 /** GET …/speakers/:label/sample: the voice sample (its cleanest solo speech), as ADTS audio. */
 export async function voiceSample(env: AppEnv, id: string, label: string): Promise<Response> {
-  const recording = await requireRecording(env, id);
-  const sample = await cutSample(env, recording.source_id, await storedTranscript(env, recording), label, 0);
+  await requireRecording(env, id);
+  const sample = await cutSample(env, id, await sampleOf(env, id, label), 0);
   if (!sample) throw new HttpError(404, `Voice ${label} never speaks alone in recording ${id}`);
   return new Response(sample.bytes, {
     headers: { 'content-type': 'audio/aac', 'cache-control': 'private, max-age=300' },
@@ -165,9 +192,8 @@ export async function voiceSample(env: AppEnv, id: string, label: string): Promi
 
 /**
  * GET /api/profiles/:voiceId/sample: what a speaker library profile sounds like. The sample it was
- * registered from, kept in R2 since profiles have been registered here with it; for an older profile,
- * or one made on the ElevenLabs website, the voice cut again from a recording where ElevenLabs
- * recognized it. The `x-sample` header says which.
+ * registered from, kept in R2; for a profile made on the ElevenLabs website, the voice cut from the
+ * recording where it says most. The `x-sample` header says which.
  */
 export async function profileSample(env: AppEnv, voiceId: string): Promise<Response> {
   const headers = { 'content-type': 'audio/aac', 'cache-control': 'private, max-age=300' };
@@ -178,48 +204,51 @@ export async function profileSample(env: AppEnv, voiceId: string): Promise<Respo
   return new Response(source.bytes, { headers: { ...headers, 'x-sample': `recording ${source.recordingId}` } });
 }
 
-/** The voice of a profile cut from a recording: the one it was registered from, else the one where it says most. */
-async function profileSource(env: AppEnv, voiceId: string): Promise<{ recordingId: string; bytes: Uint8Array } | null> {
+/** The voice of a profile cut from the recording where it says most. */
+async function profileSource(env: AppEnv, voiceId: string, recordingId?: string): Promise<{ recordingId: string; bytes: Uint8Array } | null> {
   const row = await env.DB.prepare(
-    `SELECT r.id, r.source_id FROM recordings r
-     WHERE r.id = (SELECT recording_id FROM voices WHERE id = ?1)
-        OR r.id = (SELECT recording_id FROM recording_speakers WHERE label = ?1 ORDER BY seconds DESC LIMIT 1)
-     ORDER BY r.id = (SELECT recording_id FROM voices WHERE id = ?1) DESC LIMIT 1`,
+    `SELECT recording_id, label FROM recording_speakers
+     WHERE voice_id = ?1 AND match != 'minor' AND (?2 IS NULL OR recording_id = ?2) ORDER BY seconds DESC LIMIT 1`,
   )
-    .bind(voiceId)
-    .first<{ id: string; source_id: string }>();
+    .bind(voiceId, recordingId ?? null)
+    .first<{ recording_id: string; label: string }>();
   if (!row) return null;
-  const transcript = await env.FILES.get(transcriptKey(row.source_id));
-  if (!transcript) return null;
-  // A registered voice is relabeled with its profile id in the transcript it came from.
-  const sample = await cutSample(env, row.source_id, (await transcript.json()) as SttResponse, voiceId, 0);
-  return sample ? { recordingId: row.id, bytes: sample.bytes } : null;
+  const sample = await cutSample(env, row.recording_id, await sampleOf(env, row.recording_id, row.label), 0);
+  return sample ? { recordingId: row.recording_id, bytes: sample.bytes } : null;
 }
 
-/** Before a recording is deleted: profiles registered from it keep a copy of their voice to play. */
+/**
+ * Before a recording is deleted: a profile without a stored sample (made on the ElevenLabs
+ * website) that is heard nowhere else keeps a copy of its voice from this recording, to play.
+ */
 export async function keepProfileSamples(env: AppEnv, recordingId: string): Promise<void> {
-  const { results } = await env.DB.prepare('SELECT id FROM voices WHERE recording_id = ?').bind(recordingId).all<{ id: string }>();
+  const { results } = await env.DB.prepare(
+    `SELECT rs.voice_id AS id FROM recording_speakers rs
+     WHERE rs.recording_id = ?1 AND rs.voice_id IN (SELECT id FROM voices)
+       AND NOT EXISTS (SELECT 1 FROM recording_speakers o WHERE o.voice_id = rs.voice_id AND o.recording_id != ?1 AND o.match != 'minor')`,
+  )
+    .bind(recordingId)
+    .all<{ id: string }>();
   for (const { id } of results) {
     if (await env.FILES.head(profileSampleKey(id))) continue;
-    const source = await profileSource(env, id).catch(() => null);
+    const source = await profileSource(env, id, recordingId).catch(() => null);
     if (source) await env.FILES.put(profileSampleKey(id), source.bytes, { httpMetadata: { contentType: 'audio/aac' } });
   }
 }
 
 /**
- * The voice sample of one voice (see `sampleSpans`), as AAC frames copied out of the .m4a (no
- * decoding). With `minSeconds`, a short sample is padded with silence to that length.
+ * The audio of these spans of a recording (a voice's sample, see `sampleSpans`), as AAC frames
+ * copied out of the file (no decoding). With `minSeconds`, a short sample is padded with silence
+ * to that length.
  */
 async function cutSample(
   env: AppEnv,
-  sourceId: string,
-  stt: SttResponse,
-  label: string,
+  recordingId: string,
+  spans: [number, number][],
   minSeconds: number,
 ): Promise<{ bytes: Uint8Array; speechSeconds: number } | null> {
-  const spans = sampleSpans(stt.words, label, SAMPLE_MAX_SPEECH_SECONDS, await storedLevels(env, sourceId));
   if (spans.length === 0) return null;
-  const key = audioKey(sourceId);
+  const key = audioKey(recordingId);
   const head = await env.FILES.head(key);
   if (!head) throw new HttpError(404, 'The audio is missing');
   const read = async (offset: number, length: number): Promise<Uint8Array> => {
@@ -251,15 +280,15 @@ async function cutSample(
 export async function voicesOverview(env: AppEnv) {
   const { results: fragments } = await env.DB.prepare(
     `SELECT rs.recording_id AS recordingId, rs.label, rs.person_id AS personId, rs.match, rs.words, rs.seconds,
-            rs.mic_share AS micShare, r.started_at AS startedAt, r.created_at AS createdAt, r.app,
+            rs.mic_share AS micShare, r.started_at AS startedAt, r.utc_offset_minutes AS offset, r.app, r.title,
             p.name AS personName, p.is_me AS isMe
      FROM recording_speakers rs
      JOIN recordings r ON r.id = rs.recording_id
      LEFT JOIN people p ON p.id = rs.person_id
-     WHERE rs.match != 'minor' AND (rs.label GLOB 'speaker_[0-9]*' OR rs.match = 'unknown')
+     WHERE rs.match != 'minor' AND (rs.voice_id IS NULL OR rs.match = 'unknown')
        -- A named voice is only listed while its person has no profile in the speaker library.
        AND (rs.person_id IS NULL OR rs.person_id NOT IN (SELECT person_id FROM voices))
-     ORDER BY rs.person_id IS NOT NULL, COALESCE(r.started_at, r.created_at) DESC, rs.words DESC`,
+     ORDER BY rs.person_id IS NOT NULL, r.started_at DESC, rs.words DESC`,
   ).all<{
     recordingId: string;
     label: string;
@@ -268,9 +297,10 @@ export async function voicesOverview(env: AppEnv) {
     words: number;
     seconds: number;
     micShare: number | null;
-    startedAt: string | null;
-    createdAt: string;
+    startedAt: string;
+    offset: number;
     app: string | null;
+    title: string | null;
     personName: string | null;
     isMe: number | null;
   }>();
@@ -285,7 +315,7 @@ export async function voicesOverview(env: AppEnv) {
   const { results: linked } = await env.DB.prepare(
     `SELECT v.id, v.person_id AS personId, v.recording_id AS recordingId, v.sample_seconds AS sampleSeconds,
             p.name AS personName, p.is_me AS isMe,
-            (SELECT COUNT(DISTINCT recording_id) FROM recording_speakers rs WHERE rs.label = v.id) AS recordings
+            (SELECT COUNT(DISTINCT recording_id) FROM recording_speakers rs WHERE rs.voice_id = v.id) AS recordings
      FROM voices v JOIN people p ON p.id = v.person_id`,
   ).all<{
     id: string;
@@ -313,8 +343,9 @@ export async function voicesOverview(env: AppEnv) {
   });
 
   return {
-    fragments: fragments.map((f) => ({
+    fragments: fragments.map(({ offset, ...f }) => ({
       ...f,
+      startedAt: localStart(f.startedAt, offset),
       isMe: f.isMe === 1,
       personName: f.personId === null ? null : displayName({ id: f.personId, name: f.personName, isMe: f.isMe === 1 }, f.label),
     })),
@@ -326,7 +357,7 @@ export async function voicesOverview(env: AppEnv) {
 
 /**
  * Says whose voice a speaker library profile is. Several profiles can belong to one person.
- * Recordings in which ElevenLabs recognized this profile move to that person.
+ * Recordings in which this profile's voice is heard move to that person.
  */
 export async function linkProfile(env: AppEnv, voiceId: string, ref: PersonRef) {
   const known = await env.DB.prepare('SELECT person_id FROM voices WHERE id = ?').bind(voiceId).first<{ person_id: string }>();
@@ -334,18 +365,14 @@ export async function linkProfile(env: AppEnv, voiceId: string, ref: PersonRef) 
     throw new HttpError(404, `No profile ${voiceId} in the speaker library`);
   }
   const personId = await resolvePerson(env, ref);
-  const { results } = await env.DB.prepare('SELECT DISTINCT recording_id FROM recording_speakers WHERE label = ?')
-    .bind(voiceId)
-    .all<{ recording_id: string }>();
   await env.DB.batch([
     env.DB.prepare('INSERT INTO voices (id, person_id) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET person_id = excluded.person_id').bind(
       voiceId,
       personId,
     ),
-    env.DB.prepare('UPDATE recording_speakers SET person_id = ? WHERE label = ?').bind(personId, voiceId),
+    env.DB.prepare('UPDATE recording_speakers SET person_id = ? WHERE voice_id = ?').bind(personId, voiceId),
     removeOrphansStatement(env.DB),
   ]);
-  await refreshTranscripts(env, results.map((r) => r.recording_id));
   console.log(`Profile ${voiceId} is person ${personId}`);
   return { id: voiceId, personId };
 }
@@ -364,7 +391,11 @@ export async function deleteProfile(env: AppEnv, voiceId: string) {
     }
   }
   await env.DB.batch([
-    env.DB.prepare(`UPDATE recording_speakers SET match = 'manual' WHERE label = ? AND match IN ('library', 'enrolled')`).bind(voiceId),
+    // The voices stay who they are, but have no profile again: naming one anew registers it.
+    env.DB.prepare(
+      `UPDATE recording_speakers SET voice_id = NULL, match = CASE WHEN match IN ('library', 'enrolled') THEN 'manual' ELSE match END
+       WHERE voice_id = ?`,
+    ).bind(voiceId),
     env.DB.prepare('DELETE FROM voices WHERE id = ?').bind(voiceId),
   ]);
   await env.FILES.delete(profileSampleKey(voiceId));

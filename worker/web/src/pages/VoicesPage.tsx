@@ -99,7 +99,7 @@ function RecordingCell({ fragment: f, more = 0 }: { fragment: Fragment; more?: n
   return (
     <TableCell className="truncate">
       <Link to={`/recordings/${f.recordingId}`} className="rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-        <Time iso={f.startedAt ?? f.createdAt} fallback={f.recordingId} />
+        <Time iso={f.startedAt} fallback={f.recordingId} />
       </Link>
       {f.app && <span className="text-muted-foreground"> · {f.app}</span>}
       {more > 0 && <span className="text-muted-foreground"> · +{more} more</span>}
@@ -115,7 +115,7 @@ function UnknownTable({ fragments, people, onDone }: { fragments: Fragment[]; pe
       <TableBody>
         {fragments.map((f) => {
           const name = `Voice ${f.label.replace('speaker_', '')}`;
-          const where = `${name} (${when(f.startedAt ?? f.createdAt)})`;
+          const where = `${name} (${when(f.startedAt)})`;
           return (
             <TableRow key={`${f.recordingId}/${f.label}`}>
               <TableCell className="pr-0">

@@ -9,7 +9,7 @@ enum CLI {
       --standalone           Run the menu bar app in this process, without the login agent
       --diagnose             Show which processes use the microphone and how they are classified
       --command <name>       Send a command to the running app: start | stop | discard | pause | resume
-      --transcribe <file>    Send a recording (.m4a) to the transcription worker now and print the dialogue
+      --transcribe <file>    Send a recording (.m4a) to the transcription worker now
       --register-agent       Register the login agent
       --unregister-agent     Unregister the login agent
       --agent-status         Print the login agent status
@@ -66,11 +66,12 @@ enum CLI {
             print("Transcription is off: set transcriptionServer in \(Paths.configFile.path)")
             return 1
         }
-        let job = Transcriber.Job(id: Transcriber.recordingID(for: file), audioPath: file.path)
+        let job = Transcriber.job(for: file)
         print("Sending \(file.lastPathComponent) to \(base.absoluteString) as \(job.id)…")
         do {
             let response = try Transcriber.shared.upload(job, base: base, token: config.transcriptionToken)
-            print(response["dialogue"] as? String ?? Transcriber.summary(of: response))
+            let id = response["id"] as? String ?? "?"
+            print("Sent. It is being transcribed: \(base.appendingPathComponent("recordings/\(id)").absoluteString)")
             return 0
         } catch let error as Transcriber.UploadError {
             print("Failed: \(error.message)")
@@ -94,6 +95,7 @@ enum CLI {
         print("Accessibility, for call titles (same): \(Permissions.accessibility.label)")
         print("Login agent: \(LaunchAgent.statusDescription)")
         print("Recordings folder: \(config.recordingsURL.path)")
+        print("Unfinished recordings: \(Paths.sessions.path)")
         print("")
 
         let users = MicMonitor.scan(config: config).micUsers

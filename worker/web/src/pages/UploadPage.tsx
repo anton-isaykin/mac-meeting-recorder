@@ -10,10 +10,12 @@ import { guessStart, mediaDuration } from '@/lib/fileStart';
 import type { StartGuess } from '@/lib/fileStart';
 import { duration } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { DEFAULT_ZONE, ZONES, wallTime, zoneLabel, zonedIso, zonedToUtc } from '@/lib/zones';
+import { DEFAULT_ZONE, ZONES, wallTime, zoneLabel, zoneWithOffset, zonedIso, zonedToUtc } from '@/lib/zones';
+import type { ZoneOption } from '@/lib/zones';
 
-const ACCEPT = '.m4a,.mp4,.mov,audio/mp4,audio/x-m4a,video/mp4,video/quicktime';
-const EXTENSIONS = ['m4a', 'mp4', 'mov'];
+// .qta: what Voice Memos on a Mac hands over when a recording is dragged out of it.
+const ACCEPT = '.m4a,.qta,.mp4,.mov,audio/mp4,audio/x-m4a,audio/quicktime,video/mp4,video/quicktime';
+const EXTENSIONS = ['m4a', 'qta', 'mp4', 'mov'];
 /** ElevenLabs takes files up to 3 GB. */
 const MAX_BYTES = 3 * 1024 ** 3;
 
@@ -28,6 +30,8 @@ export function UploadPage() {
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
   const [zone, setZone] = useState(DEFAULT_ZONE);
+  // A zone the file names that is not in the list (a recording made somewhere else).
+  const [fileZone, setFileZone] = useState<ZoneOption | null>(null);
   const [title, setTitle] = useState('');
   // Until the date or time is typed, they show the guess from the file in whatever zone is picked.
   const [typed, setTyped] = useState(false);
@@ -39,10 +43,14 @@ export function UploadPage() {
 
   useEffect(() => {
     if (!guess || typed) return;
-    const wall = wallTime(guess.ms, zone);
+    // An instant is shown on the clock of the picked zone; a bare date and time stay as the file has them.
+    const wall = guess.ms !== null ? wallTime(guess.ms, zone) : guess.wall;
+    if (!wall) return;
     setDate(wall.date);
     setTime(wall.time);
   }, [guess, zone, typed]);
+
+  const zones = useMemo(() => (fileZone ? [...ZONES, fileZone] : ZONES), [fileZone]);
 
   async function pick(next: File | null) {
     setError(null);
@@ -53,7 +61,7 @@ export function UploadPage() {
     if (!next) return;
     const extension = next.name.split('.').pop()?.toLowerCase() ?? '';
     if (!EXTENSIONS.includes(extension)) {
-      setFileError('Pick an .m4a, .mp4 or .mov file.');
+      setFileError('Pick an .m4a, .qta, .mp4 or .mov file.');
       return;
     }
     if (next.size > MAX_BYTES) {
@@ -65,6 +73,12 @@ export function UploadPage() {
     setLength(seconds);
     setGuess(found);
     if (found) setTyped(false);
+    if (found?.ms != null && found.offsetMinutes !== null) {
+      const named = zoneWithOffset(found.ms, found.offsetMinutes);
+      setFileZone(ZONES.some((z) => z.zone === named.zone) ? null : named);
+      setZone(named.zone);
+    }
+    if (found?.title) setTitle((current) => current || found.title!);
     if (!found && !typed) {
       setDate('');
       setTime('');
@@ -72,7 +86,9 @@ export function UploadPage() {
   }
 
   const start = useMemo(() => zonedToUtc(date, time, zone), [date, time, zone]);
-  const startMs = start && 'ms' in start ? start.ms : null;
+  // The form asks for minutes; the seconds of an untouched guess are kept.
+  const seconds = guess?.ms != null && !typed ? guess.ms % 60_000 : 0;
+  const startMs = start && 'ms' in start ? start.ms + seconds : null;
   const future = startMs !== null && startMs > Date.now() + 5 * 60_000;
   const ready = file !== null && startMs !== null && !future && sending === null;
 
@@ -88,15 +104,14 @@ export function UploadPage() {
         file,
         {
           startedAt: zonedIso(startMs, zone),
-          timeZone: zone,
           durationSeconds: length,
-          app: /^GMT\d{8}-\d{6}|zoom/i.test(file.name) ? 'Zoom' : 'Upload',
+          app: guess?.app ?? (/zoom/i.test(file.name) ? 'Zoom' : 'Upload'),
           title,
         },
         setSending,
         controller.signal,
       );
-      void startTranscription(id);
+      await startTranscription(id);
       navigate(`/recordings/${id}`);
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
@@ -111,7 +126,7 @@ export function UploadPage() {
           ← Recordings
         </Link>
       </p>
-      <PageTitle title="Upload a recording" subtitle="An iPhone Voice Memo or a Zoom cloud recording (.m4a, .mp4, .mov), transcribed like the app’s calls." />
+      <PageTitle title="Upload a recording" subtitle="A Voice Memo (drag it here straight from the Voice Memos app) or a Zoom cloud recording, transcribed like the app’s calls." />
       <form onSubmit={submit} className="max-w-xl space-y-6">
         <div>
           <label htmlFor="file" className={fieldLabel}>
@@ -198,7 +213,7 @@ export function UploadPage() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {ZONES.map((z) => (
+                {zones.map((z) => (
                   <SelectItem key={z.zone} value={z.zone}>
                     {z.label}
                   </SelectItem>
@@ -229,7 +244,7 @@ export function UploadPage() {
             </>
           )}
         </div>
-        {sending === null && !file && <Muted>Transcription starts right after the upload and takes a minute or two per hour of audio.</Muted>}
+        {sending === null && !file && <Muted>Transcription starts right after the upload and runs by itself: a minute or two per hour of audio.</Muted>}
       </form>
     </>
   );

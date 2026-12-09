@@ -3,6 +3,8 @@
 
 export interface Speaker {
   label: string;
+  /** The voice's profile in the speaker library; null: not registered there. */
+  voiceId: string | null;
   personId: string | null;
   name: string;
   named: boolean;
@@ -11,22 +13,19 @@ export interface Speaker {
   micShare: number | null;
   words: number;
   seconds: number;
-  anonymous: boolean;
 }
 
 export interface RecordingSummary {
   id: string;
   title: string | null;
-  file: string | null;
   app: string | null;
-  startedAt: string | null;
+  startedAt: string;
   durationSeconds: number | null;
   status: string;
   error: string | null;
   language: string | null;
   /** What transcribing it cost, in US dollars; null when unknown. */
   transcriptionCostUsd: number | null;
-  createdAt: string;
   voices: number;
   unknownVoices: number;
   people: string | null;
@@ -35,9 +34,8 @@ export interface RecordingSummary {
 export interface RecordingDetail {
   id: string;
   title: string | null;
-  file: string | null;
   app: string | null;
-  startedAt: string | null;
+  startedAt: string;
   durationSeconds: number | null;
   status: string;
   error: string | null;
@@ -56,7 +54,6 @@ export interface Voice {
   personId: string;
   recordingId: string | null;
   sampleSeconds: number | null;
-  createdAt: string;
 }
 
 export interface Person {
@@ -80,9 +77,9 @@ export interface Fragment {
   words: number;
   seconds: number;
   micShare: number | null;
-  startedAt: string | null;
-  createdAt: string;
+  startedAt: string;
   app: string | null;
+  title: string | null;
 }
 
 export interface Profile {
@@ -154,7 +151,6 @@ export const sampleUrl = (recordingId: string, label: string) =>
 export interface UploadDetails {
   /** When the call started: an ISO time with the offset of the zone it was typed in. */
   startedAt: string;
-  timeZone: string;
   durationSeconds: number | null;
   app: string;
   /** The call's name, if typed. */
@@ -171,13 +167,13 @@ export async function uploadRecording(
   progress: (share: number) => void,
   signal: AbortSignal,
 ): Promise<string> {
-  const { sourceId, uploadId, partBytes } = await call<{ sourceId: string; uploadId: string; partBytes: number }>(
+  const { id, uploadId, partBytes } = await call<{ id: string; uploadId: string; partBytes: number }>(
     'POST',
     '/uploads',
-    { fileName: file.name },
+    { fileName: file.name, startedAt: details.startedAt },
     signal,
   );
-  const base = `/uploads/${sourceId}`;
+  const base = `/uploads/${id}`;
   const query = `uploadId=${encodeURIComponent(uploadId)}`;
   try {
     const count = Math.max(1, Math.ceil(file.size / partBytes));
@@ -196,7 +192,7 @@ export async function uploadRecording(
     };
     await Promise.all([worker(), worker(), worker()]);
     parts.sort((a, b) => a.partNumber - b.partNumber);
-    const { id } = await call<{ id: string }>('POST', `${base}/complete`, { uploadId, parts, fileName: file.name, ...details }, signal);
+    await call('POST', `${base}/complete`, { uploadId, parts, ...details }, signal);
     return id;
   } catch (error) {
     void call('DELETE', `${base}?${query}`).catch(() => {});
@@ -215,23 +211,17 @@ async function withRetry<T>(attempt: () => Promise<T>, signal: AbortSignal): Pro
   }
 }
 
-// Transcriptions this tab started and is waiting for. A transcription runs as long as its request
-// is open, so the recording page asks to keep the tab open while its id is here.
-const transcribing = new Set<string>();
-export const isTranscribingHere = (id: string) => transcribing.has(id);
-
-/** Starts transcribing a recording; CHANGED fires when it ends either way. Resolves to the error, if any. */
+/**
+ * Starts transcribing a recording. It runs on the server, in the background: the page may be
+ * closed, and the recording's status says how it went. Resolves to the error, if it did not start.
+ */
 export async function startTranscription(id: string): Promise<string | null> {
-  if (transcribing.has(id)) return null;
-  transcribing.add(id);
-  window.dispatchEvent(new Event(CHANGED));
   try {
     await api.transcribe(id);
     return null;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   } finally {
-    transcribing.delete(id);
     window.dispatchEvent(new Event(CHANGED));
   }
 }

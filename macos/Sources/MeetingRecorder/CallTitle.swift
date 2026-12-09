@@ -22,8 +22,25 @@ enum CallTitle {
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
-    /// The call's name in the app with this bundle ID, or nil. `seen` gets the window titles looked at.
-    static func read(bundleID: String, seen: inout [String]) -> String? {
+    /// What a call app's windows say about the call in it.
+    struct Reading: Equatable {
+        /// The call's name; nil for a Meet call that only has its code.
+        var title: String?
+        /// Tells one call from another in the same app: the name, or the Meet code.
+        var key: String
+    }
+
+    private static let meetCode = #"^[a-z]{3}-[a-z]{4}-[a-z]{3}$"#
+
+    /// Whether two keys read from the same app mean two calls. A Meet tab that showed the
+    /// meeting's code and now shows its name (or the other way round) is still the same call.
+    static func isAnotherCall(_ key: String, than earlier: String) -> Bool {
+        func isCode(_ k: String) -> Bool { k.range(of: meetCode, options: .regularExpression) != nil }
+        return key != earlier && isCode(key) == isCode(earlier)
+    }
+
+    /// The call in the app with this bundle ID, or nil. `seen` gets the window titles looked at.
+    static func read(bundleID: String, seen: inout [String]) -> Reading? {
         guard isTrusted else { return nil }
         for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) {
             let element = AXUIElementCreateApplication(app.processIdentifier)
@@ -36,9 +53,11 @@ enum CallTitle {
             case "us.zoom.xos": found = zoom(windows: windows, titles: titles)
             case "com.microsoft.teams2", "com.microsoft.teams": found = teams(titles)
             case "com.tinyspeck.slackmacgap": found = slack(titles)
-            default: found = meet(titles)
+            default:
+                if let reading = meet(titles) { return reading }
+                continue
             }
-            if let found = clean(found) { return found }
+            if let found = clean(found) { return Reading(title: found, key: found) }
         }
         return nil
     }
@@ -92,17 +111,21 @@ enum CallTitle {
     }
 
     /// Google Meet in any browser (or its installed web app): "Meet - Weekly sync".
-    private static func meet(_ titles: [String]) -> String? {
+    private static func meet(_ titles: [String]) -> Reading? {
+        var code: String?
         for title in titles {
             guard let range = title.range(of: #"(^|\s)Meet\s+[-–—]\s+"#, options: .regularExpression) else { continue }
             let name = strip(String(title[range.upperBound...]), suffixes: [
                 " - Google Chrome", " - Safari", " - Microsoft Edge", " - Brave", " - Arc", " — Mozilla Firefox", " - Yandex",
             ])
             // A meeting without a name shows its code.
-            if name.range(of: #"^[a-z]{3}-[a-z]{4}-[a-z]{3}$"#, options: .regularExpression) != nil { continue }
-            return name
+            if name.range(of: meetCode, options: .regularExpression) != nil {
+                code = code ?? name
+                continue
+            }
+            if let name = clean(name) { return Reading(title: name, key: name) }
         }
-        return nil
+        return code.map { Reading(title: nil, key: $0) }
     }
 
     // MARK: Helpers

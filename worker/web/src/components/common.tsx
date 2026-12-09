@@ -1,7 +1,8 @@
 import { Pause, Play, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { fullTime, shortError, when, whenAbsolute } from '@/lib/format';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { shortError, when, whenAbsolute, whereRecorded } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 /** The page heading, an optional line under it, actions on the right; also the browser tab's title. */
@@ -67,13 +68,25 @@ export function Muted({ children, className }: { children: React.ReactNode; clas
   return <p className={cn('text-sm text-muted-foreground', className)}>{children}</p>;
 }
 
-/** A time in the viewer's time zone; the tooltip has the full date and the zone. */
+/**
+ * When a call started, on the viewer's own clock. Hovering shows the clock of the place the call
+ * was recorded in.
+ */
 export function Time({ iso, fallback = '', absolute = false }: { iso: string | null | undefined; fallback?: string; absolute?: boolean }) {
   if (!iso) return <>{fallback}</>;
+  const text = absolute ? whenAbsolute(iso, fallback) : when(iso, fallback);
+  const recorded = whereRecorded(iso);
+  if (!recorded) return <time dateTime={iso}>{text}</time>;
   return (
-    <time dateTime={iso} title={fullTime(iso)}>
-      {absolute ? whenAbsolute(iso, fallback) : when(iso, fallback)}
-    </time>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <time dateTime={iso}>{text}</time>
+      </TooltipTrigger>
+      <TooltipContent>
+        <span className="block opacity-70">Where it was recorded</span>
+        {recorded}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
