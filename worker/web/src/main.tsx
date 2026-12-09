@@ -5,6 +5,7 @@ import { Layout } from '@/components/Layout';
 import { PeoplePage } from '@/pages/PeoplePage';
 import { RecordingPage } from '@/pages/RecordingPage';
 import { RecordingsPage } from '@/pages/RecordingsPage';
+import { UploadPage } from '@/pages/UploadPage';
 import { VoicesPage } from '@/pages/VoicesPage';
 import './index.css';
 
@@ -21,6 +22,7 @@ createRoot(document.getElementById('root')!).render(
         <Route element={<Layout />}>
           <Route index element={<RecordingsPage />} />
           <Route path="recordings/:id" element={<RecordingPage />} />
+          <Route path="upload" element={<UploadPage />} />
           <Route path="voices" element={<VoicesPage />} />
           <Route path="people" element={<PeoplePage />} />
         </Route>

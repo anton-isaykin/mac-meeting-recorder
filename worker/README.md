@@ -64,9 +64,14 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | Request | What it does |
 |---|---|
 | `GET /` | list of endpoints (in a browser: the interface) |
-| `POST /recording` | `multipart/form-data` with, in this order, `metadata` (the JSON sidecar; its `id` is the app's id for the recording, see Ids below), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
+| `POST /recording` | `multipart/form-data` with, in this order, `metadata` (the JSON sidecar; its `id` is the app's id for the recording, see Ids below; `started_at`, when the call started as ISO 8601 with its zone, is required), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
 | `GET /api/recordings` | all recordings with their status |
 | `GET /api/recordings/:id` | one recording: details, voices, transcript; `?format=text` for console text (also printed) |
+| `POST /api/recordings/:id/transcribe` | transcribes a recording that is not transcribed yet (an upload from the form, or one that failed); `?force=1` again |
+| `POST /api/uploads` | `{"fileName": "call.m4a"}` (`.m4a`, `.mp4` or `.mov`): starts an upload from the browser; answers `sourceId`, `uploadId`, `partBytes` |
+| `PUT /api/uploads/:sourceId/parts/:n?uploadId=…` | part `n` of the file (`partBytes` long, the last one shorter): a request may carry at most 100 MB, so the file goes into an R2 multipart upload |
+| `POST /api/uploads/:sourceId/complete` | `{"uploadId", "parts": [{"partNumber", "etag"}], "fileName", "startedAt", "timeZone", "durationSeconds", "app"}`: joins the parts and creates the recording, not transcribed yet |
+| `DELETE /api/uploads/:sourceId?uploadId=…` | gives up an upload |
 | `POST /api/recordings/:id/rebuild` | links the voices again from the stored transcript (free) |
 | `GET /api/recordings/:id/speakers/:label/sample` | the audio of one voice where it speaks alone (`audio/aac`) |
 | `PUT /api/recordings/:id/speakers/:label` | `{"personId": "per_…"}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. An unknown voice (`speaker_N`) is registered in the speaker library (see below) |
@@ -77,7 +82,7 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | `PUT /api/profiles/:voiceId` | `{"personId": "per_…"}` or `{"name": "..."}`: whose voice a library profile is (several profiles may belong to one person) |
 | `DELETE /api/profiles/:voiceId` | deletes a profile from the speaker library; recordings keep who their voices are |
 
-By hand: `curl -F 'metadata={"id":"test-1"}' -F audio=@call.m4a localhost:8787/recording`.
+By hand: `curl -F 'metadata={"id":"test-1","started_at":"2026-12-07T22:34:52+01:00"}' -F audio=@call.m4a localhost:8787/recording`.
 The audio streams into R2 as it arrives, so it never sits in the worker's memory; that is why it
 must be the last part and the request needs a `Content-Length` (curl and the app send one).
 
@@ -121,6 +126,19 @@ without registering it, and the answer says which profile ElevenLabs confused it
 (`Name: words`, one line per turn, without times), written again whenever a voice is named or a
 person is renamed or merged. The raw ElevenLabs transcript, with the time of every word, stays in
 R2 (`transcripts/<source id>.json`).
+
+**Start times.** Every recording says when the call started: the app sends `started_at` (to the
+second, with the Mac's offset), the upload form asks for a date, hours and minutes in Madrid, New
+York, UTC or the browser's zone. A request without it is refused. `recordings.started_at` keeps it
+in UTC (`2026-12-07T21:34:52Z`) so recordings sort correctly whatever zone they were made in; the
+interface shows it in the viewer's zone, and an upload keeps the zone it was typed in as
+`metadata.time_zone`.
+
+**Uploads from the browser.** `/upload` takes an iPhone Voice Memo or a Zoom cloud recording
+(`.m4a`, `.mp4`, `.mov`; the voice samples are cut from their AAC audio, so other formats are not
+accepted). It fills in the start from a Zoom file name (`GMT20261208-153012_…`, UTC) or from the
+file's own creation time, to be checked. The transcription runs as long as its request is open: the
+recording page says to keep the tab open, and offers to start it again if it did not finish.
 
 **Ids.** Everything the worker creates has an id of the form `<kind>_<Unix seconds in base62><4
 random base62 characters>`: recordings `rec_1xagMG9f3J`, people `per_…`, voice profiles registered

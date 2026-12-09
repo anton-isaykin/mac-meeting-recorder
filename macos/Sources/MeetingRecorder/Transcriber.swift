@@ -191,6 +191,8 @@ final class Transcriber {
         var metadata = Self.sidecar(of: audio) ?? [:]
         metadata["id"] = job.id
         if metadata["file"] == nil { metadata["file"] = audio.lastPathComponent }
+        // The worker refuses a recording that does not say when the call started.
+        metadata["started_at"] = Self.callStart(of: audio, sidecar: metadata, id: job.id)
         let levels = try ChannelLevels.measure(audio)
 
         let boundary = "MeetingRecorder-\(UUID().uuidString)"
@@ -306,6 +308,34 @@ final class Transcriber {
         let base = audio.deletingPathExtension().lastPathComponent
         let slug = String(String.UnicodeScalarView(base.unicodeScalars.map { allowed.contains($0) ? $0 : "_" }))
         return String(slug.prefix(128))
+    }
+
+    /// When the call started, as ISO 8601 with the Mac's UTC offset ("2026-12-07T22:34:52+01:00").
+    /// From the sidecar, written when the recording started; without one, from the session id or the
+    /// file name, which both carry the start; as a last resort, when the file was created.
+    static func callStart(of audio: URL, sidecar: [String: Any], id: String) -> String {
+        let iso = ISO8601DateFormatter()
+        iso.timeZone = .current
+        iso.formatOptions = [.withInternetDateTime]
+        if let text = sidecar["started_at"] as? String, let date = iso.date(from: text) {
+            return iso.string(from: date)
+        }
+        if let date = SessionInfo.startDate(fromID: id) {
+            return iso.string(from: date)
+        }
+        // Finalizer names recordings "2026-12-07 22-34 Zoom.m4a" after the start in local time.
+        let name = audio.deletingPathExtension().lastPathComponent
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH-mm"
+        if name.count >= 16, let date = formatter.date(from: String(name.prefix(16))) {
+            Log.warn("\(audio.lastPathComponent) has no start time in its sidecar; using the one in its name")
+            return iso.string(from: date)
+        }
+        let values = try? audio.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        let date = values?.creationDate ?? values?.contentModificationDate ?? Date()
+        Log.warn("\(audio.lastPathComponent) has no start time in its sidecar or name; using the file's creation time")
+        return iso.string(from: date)
     }
 
     static func sidecar(of audio: URL) -> [String: Any]? {

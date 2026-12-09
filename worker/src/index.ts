@@ -14,18 +14,36 @@ import { HttpError, personRef, readJson } from './http.ts';
 import { isId } from './ids.ts';
 import type { AppEnv } from './http.ts';
 import { listPeople, mergePerson, renamePerson } from './people.ts';
-import { rebuildRecording, receiveRecording, recordingDetail, listRecordings, transcriptResult } from './recordings.ts';
+import {
+  abortUpload,
+  completeUpload,
+  listRecordings,
+  rebuildRecording,
+  receiveRecording,
+  recordingDetail,
+  startUpload,
+  transcribeStored,
+  transcriptResult,
+  uploadPart,
+} from './recordings.ts';
 import { assignSpeaker, deleteProfile, linkProfile, voiceSample, voicesOverview } from './voices.ts';
 
 const HELP = `MeetingRecorder transcription worker
 
 POST   /recording                           multipart/form-data, in this order: "metadata" (JSON with
-                                            "id"), "levels" (JSON, optional), "audio" (the .m4a, last):
-                                            store, transcribe and print it
+                                            "id" and "started_at", when the call started, ISO 8601 with
+                                            its zone), "levels" (JSON, optional), "audio" (the .m4a,
+                                            last): store, transcribe and print it
                                             (?force=1 transcribes again even if it was done before)
+POST   /api/uploads                         {"fileName":"call.m4a"}: start uploading a file (.m4a, .mp4, .mov)
+PUT    /api/uploads/:sourceId/parts/:n      ?uploadId=...: part n of the file (10 MiB, the last one shorter)
+POST   /api/uploads/:sourceId/complete      {"uploadId","parts":[{partNumber,etag}],"fileName","startedAt",
+                                            "timeZone","durationSeconds"}: create the recording
+DELETE /api/uploads/:sourceId               ?uploadId=...: give up an upload
 GET    /api/recordings                      list recordings
 GET    /api/recordings/:id                  one recording with its voices and transcript
                                             (?format=text: as console text, also printed)
+POST   /api/recordings/:id/transcribe       transcribe a recording that is not transcribed yet (?force=1: again)
 POST   /api/recordings/:id/rebuild          relink voices from the stored transcript (no new transcription)
 GET    /api/recordings/:id/speakers/:label/sample
                                             the audio of one voice (audio/aac)
@@ -79,12 +97,20 @@ api.get('/recordings/:id', async (c) => {
   }
   return c.json(await recordingDetail(c.env, id));
 });
+api.post('/recordings/:id/transcribe', async (c) => c.json(await transcribeStored(c.env, recordingId(c.req.param('id')), new URL(c.req.url))));
 api.post('/recordings/:id/rebuild', async (c) => c.json(await rebuildRecording(c.env, recordingId(c.req.param('id')), new URL(c.req.url))));
 api.get('/recordings/:id/speakers/:label/sample', (c) => voiceSample(c.env, recordingId(c.req.param('id')), c.req.param('label')));
 api.put('/recordings/:id/speakers/:label', async (c) => {
   const ref = personRef(await readJson(c.req.raw));
   return c.json(await assignSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'), ref, new URL(c.req.url)));
 });
+
+api.post('/uploads', async (c) => c.json(await startUpload(c.env, await readJson(c.req.raw))));
+api.put('/uploads/:sourceId/parts/:n', async (c) =>
+  c.json(await uploadPart(c.env, c.req.param('sourceId'), c.req.query('uploadId') ?? '', Number(c.req.param('n')), c.req.raw)),
+);
+api.post('/uploads/:sourceId/complete', async (c) => c.json(await completeUpload(c.env, c.req.param('sourceId'), await readJson(c.req.raw))));
+api.delete('/uploads/:sourceId', async (c) => c.json(await abortUpload(c.env, c.req.param('sourceId'), c.req.query('uploadId') ?? '')));
 
 api.get('/people', async (c) => c.json(await listPeople(c.env)));
 api.patch('/people/:id', async (c) => {

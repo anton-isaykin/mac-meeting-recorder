@@ -102,11 +102,13 @@ export type PersonRef = { personId: string } | { name: string };
 /** Fired on window after every successful change. */
 export const CHANGED = 'mr:changed';
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const raw = body instanceof Blob;
   const response = await fetch(`/api${path}`, {
     method,
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: body === undefined ? {} : { 'content-type': raw ? 'application/octet-stream' : 'application/json' },
+    body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
+    signal,
   });
   if (response.status === 401) {
     location.href = `/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`;
@@ -115,7 +117,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   const data = (await response.json().catch(() => ({}))) as { error?: string };
   if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
   // Lets the header recount what waits for a decision.
-  if (method !== 'GET') window.dispatchEvent(new Event(CHANGED));
+  if (method !== 'GET' && !raw) window.dispatchEvent(new Event(CHANGED));
   return data as T;
 }
 
@@ -129,8 +131,92 @@ export const api = {
   linkProfile: (voiceId: string, ref: PersonRef) => call('PUT', `/profiles/${encodeURIComponent(voiceId)}`, ref),
   deleteProfile: (voiceId: string) => call('DELETE', `/profiles/${encodeURIComponent(voiceId)}`),
   renamePerson: (id: string, name: string) => call('PATCH', `/people/${id}`, { name }),
+  transcribe: (id: string) => call<{ id: string; status: string }>('POST', `/recordings/${encodeURIComponent(id)}/transcribe`),
   mergePerson: (id: string, into: string) => call('POST', `/people/${id}/merge`, { into }),
 };
 
 export const sampleUrl = (recordingId: string, label: string) =>
   `/api/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}/sample`;
+
+export interface UploadDetails {
+  /** When the call started: an ISO time with the offset of the zone it was typed in. */
+  startedAt: string;
+  timeZone: string;
+  durationSeconds: number | null;
+  app: string;
+}
+
+/**
+ * Sends a file in parts (a request may carry at most 100 MB), then creates the recording.
+ * `progress` gets the share of bytes sent, 0 to 1. Returns the new recording's id.
+ */
+export async function uploadRecording(
+  file: File,
+  details: UploadDetails,
+  progress: (share: number) => void,
+  signal: AbortSignal,
+): Promise<string> {
+  const { sourceId, uploadId, partBytes } = await call<{ sourceId: string; uploadId: string; partBytes: number }>(
+    'POST',
+    '/uploads',
+    { fileName: file.name },
+    signal,
+  );
+  const base = `/uploads/${sourceId}`;
+  const query = `uploadId=${encodeURIComponent(uploadId)}`;
+  try {
+    const count = Math.max(1, Math.ceil(file.size / partBytes));
+    const parts: { partNumber: number; etag: string }[] = [];
+    let sent = 0;
+    let next = 1;
+    // Three parts at a time.
+    const worker = async () => {
+      while (next <= count) {
+        const n = next++;
+        const blob = file.slice((n - 1) * partBytes, n * partBytes);
+        parts.push(await withRetry(() => call<{ partNumber: number; etag: string }>('PUT', `${base}/parts/${n}?${query}`, blob, signal), signal));
+        sent += blob.size;
+        progress(sent / file.size);
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    parts.sort((a, b) => a.partNumber - b.partNumber);
+    const { id } = await call<{ id: string }>('POST', `${base}/complete`, { uploadId, parts, fileName: file.name, ...details }, signal);
+    return id;
+  } catch (error) {
+    void call('DELETE', `${base}?${query}`).catch(() => {});
+    throw error;
+  }
+}
+
+async function withRetry<T>(attempt: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (i >= 3 || signal.aborted) throw error;
+      await new Promise((r) => setTimeout(r, 1000 * i));
+    }
+  }
+}
+
+// Transcriptions this tab started and is waiting for. A transcription runs as long as its request
+// is open, so the recording page asks to keep the tab open while its id is here.
+const transcribing = new Set<string>();
+export const isTranscribingHere = (id: string) => transcribing.has(id);
+
+/** Starts transcribing a recording; CHANGED fires when it ends either way. Resolves to the error, if any. */
+export async function startTranscription(id: string): Promise<string | null> {
+  if (transcribing.has(id)) return null;
+  transcribing.add(id);
+  window.dispatchEvent(new Event(CHANGED));
+  try {
+    await api.transcribe(id);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  } finally {
+    transcribing.delete(id);
+    window.dispatchEvent(new Event(CHANGED));
+  }
+}

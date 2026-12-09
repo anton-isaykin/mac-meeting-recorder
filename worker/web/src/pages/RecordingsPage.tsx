@@ -1,8 +1,10 @@
+import { Upload } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import { api } from '@/api';
 import type { RecordingSummary } from '@/api';
 import { ErrorNote, Muted, PageTitle, Time } from '@/components/common';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { duration, shortError } from '@/lib/format';
 import { useData } from '@/lib/useData';
@@ -15,7 +17,14 @@ export function RecordingsPage() {
   const navigate = useNavigate();
   return (
     <>
-      <PageTitle title="Recordings" />
+      <PageTitle title="Recordings">
+        <Button asChild variant="outline" size="sm">
+          <Link to="/upload">
+            <Upload />
+            Upload a recording
+          </Link>
+        </Button>
+      </PageTitle>
       <ErrorNote error={error} />
       {!data && !error && <Muted>Loading…</Muted>}
       {data && data.length === 0 && <Muted>Nothing recorded yet. Calls appear here once the app uploads them.</Muted>}

@@ -78,7 +78,10 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   (recordings), `per` (people), `voi` (voice profiles registered here; older or website-made profiles keep
   their ElevenLabs speaker ids). A recording keeps the app's own id as `source_id`: uploads are matched by it
   and the R2 files are named after it (`audio/<source_id>.m4a`, `levels/…`, `transcripts/…`).
-- `src/recordings.ts`: upload, transcription, reading recordings. `src/voices.ts`: naming voices, registering
+- `src/recordings.ts`: upload (the app's `POST /recording`, and the browser form's R2 multipart upload under
+  `/api/uploads`, `.m4a`/`.mp4`/`.mov` only), transcription, reading recordings. Every recording must carry when the
+  call started (`started_at`, ISO 8601 with a zone; `src/time.ts`); it is stored in UTC. The app fills it from the
+  sidecar, else the session id or file name (`Transcriber.callStart`). `src/voices.ts`: naming voices, registering
   samples in the speaker library, linking and deleting library profiles. `src/people.ts`: people. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
   `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the
   `POST /recording` body (the audio part must be last; it goes to R2 without being buffered). `src/store.ts`: D1,

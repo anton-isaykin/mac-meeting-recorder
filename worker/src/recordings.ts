@@ -6,6 +6,7 @@ import { HttpError, SOURCE_ID_PATTERN, audioKey, levelsKey, parseJsonObject, str
 import type { AppEnv } from './http.ts';
 import { newId } from './ids.ts';
 import { MultipartError, readUpload } from './multipart.ts';
+import { callStart, utcSeconds } from './time.ts';
 import { getRecording, namedUtterances, renderRecording, saveTranscript, speakersOf, writeTranscript } from './store.ts';
 import type { LibraryNames, RecordingRow, SpeakerView } from './store.ts';
 
@@ -38,10 +39,13 @@ export async function receiveRecording(request: Request, env: AppEnv, url: URL):
   let metadata: Record<string, unknown>;
   let levels: Levels | null = null;
   let sourceId: string;
+  let startedAt: string;
   try {
     metadata = parseJsonObject(upload.fields.get('metadata') ?? '{}', 'metadata');
     sourceId = str(metadata.id) ?? upload.fields.get('id') ?? '';
     if (!SOURCE_ID_PATTERN.test(sourceId)) throw new HttpError(400, 'metadata.id must be 1-128 letters, digits, ".", "_" or "-"');
+    // When the call started is part of every recording: without it the upload is refused.
+    startedAt = requireStart(metadata.started_at);
     const levelsText = upload.fields.get('levels');
     if (levelsText !== undefined) {
       levels = parseLevels(parseJsonObject(levelsText, 'levels'));
@@ -64,20 +68,133 @@ export async function receiveRecording(request: Request, env: AppEnv, url: URL):
       throw result.reason;
     }
   }
-  // The app uploads a recording again by the same source id (a retry, or ?force=1): same row.
-  // A new recording's id carries the time the call started.
-  const startedAt = Date.parse(str(metadata.started_at) ?? '');
+  const id = await upsertRecording(env, sourceId, upload.fileBytes, { ...metadata, started_at: startedAt });
+  console.log(`Received ${id} from ${sourceId}, started ${startedAt} (${(upload.fileBytes / 1_048_576).toFixed(1)} MB)`);
+  return transcribeRecording(env, id, { ...metadata, started_at: startedAt }, levels, url);
+}
+
+function requireStart(value: unknown, field = 'started_at'): string {
+  const startedAt = callStart(value);
+  if (!startedAt) {
+    throw new HttpError(400, `${field} must be when the call started, an ISO 8601 time with its zone, e.g. "2026-12-07T22:34:52+01:00"`);
+  }
+  return startedAt;
+}
+
+/**
+ * The recording row of this source id, with the call's details; a new one gets an id that carries
+ * the time the call started. Uploading the same source id again (a retry, or ?force=1) keeps the row.
+ */
+async function upsertRecording(env: AppEnv, sourceId: string, bytes: number, metadata: Record<string, unknown>): Promise<string> {
+  const startedAt = metadata.started_at as string;
   const row = await env.DB.prepare(
-    `INSERT INTO recordings (id, source_id, status, audio_bytes) VALUES (?1, ?2, 'uploaded', ?3)
-     ON CONFLICT (source_id) DO UPDATE SET audio_bytes = ?3,
+    `INSERT INTO recordings (id, source_id, status, audio_bytes, file, app, started_at, duration_seconds, metadata)
+     VALUES (?1, ?2, 'uploaded', ?3, ?4, ?5, ?6, ?7, ?8)
+     ON CONFLICT (source_id) DO UPDATE SET audio_bytes = ?3, file = ?4, app = ?5, started_at = ?6,
+       duration_seconds = ?7, metadata = ?8,
        status = CASE WHEN status IN ('transcribed', 'transcribing') THEN status ELSE 'uploaded' END,
        updated_at = CASE WHEN status = 'transcribing' THEN updated_at ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END
      RETURNING id`,
   )
-    .bind(newId('rec', Number.isFinite(startedAt) ? startedAt : Date.now()), sourceId, upload.fileBytes)
+    .bind(
+      newId('rec', Date.parse(startedAt)),
+      sourceId,
+      bytes,
+      str(metadata.file),
+      str(metadata.app),
+      startedAt,
+      typeof metadata.duration_seconds === 'number' ? metadata.duration_seconds : null,
+      JSON.stringify(metadata),
+    )
     .first<{ id: string }>();
-  const id = row!.id;
-  console.log(`Received ${id} from ${sourceId} (${(upload.fileBytes / 1_048_576).toFixed(1)} MB)`);
+  return row!.id;
+}
+
+// Uploads from the browser form. A Worker takes at most 100 MB per request, and a Zoom video runs to
+// hundreds, so the browser sends the file in parts into an R2 multipart upload, then completes it
+// with when the call started. Transcription is a separate request (POST /api/recordings/:id/transcribe).
+
+/** Containers whose AAC audio the worker can cut voice samples from (src/mp4.ts). */
+const UPLOAD_TYPES: Record<string, string> = { m4a: 'audio/mp4', mp4: 'video/mp4', mov: 'video/quicktime' };
+/** R2 wants every part but the last of one size, at least 5 MiB. */
+export const UPLOAD_PART_BYTES = 10 * 1024 * 1024;
+const UPLOAD_SOURCE = /^upload-[0-9a-f]{32}$/;
+
+function uploadType(fileName: unknown): string {
+  const extension = typeof fileName === 'string' ? fileName.split('.').pop()?.toLowerCase() ?? '' : '';
+  const type = UPLOAD_TYPES[extension];
+  if (!type) throw new HttpError(415, 'Upload an .m4a, .mp4 or .mov file (iPhone Voice Memos, Zoom cloud recordings)');
+  return type;
+}
+
+function uploadSource(value: string): string {
+  if (!UPLOAD_SOURCE.test(value)) throw new HttpError(400, 'Invalid upload id');
+  return value;
+}
+
+/** POST /api/uploads {fileName}: starts an upload. */
+export async function startUpload(env: AppEnv, body: Record<string, unknown>) {
+  const contentType = uploadType(body.fileName);
+  const sourceId = `upload-${crypto.randomUUID().replaceAll('-', '')}`;
+  const upload = await env.FILES.createMultipartUpload(audioKey(sourceId), { httpMetadata: { contentType } });
+  return { sourceId, uploadId: upload.uploadId, partBytes: UPLOAD_PART_BYTES };
+}
+
+/** PUT /api/uploads/:sourceId/parts/:n?uploadId=…: one part of the file (the body). */
+export async function uploadPart(env: AppEnv, sourceId: string, uploadId: string, partNumber: number, request: Request) {
+  if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10_000) throw new HttpError(400, 'Invalid part number');
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength === 0 || bytes.byteLength > UPLOAD_PART_BYTES) throw new HttpError(400, `A part must be 1 byte to ${UPLOAD_PART_BYTES} bytes`);
+  const upload = env.FILES.resumeMultipartUpload(audioKey(uploadSource(sourceId)), uploadId);
+  const part = await upload.uploadPart(partNumber, bytes);
+  return { partNumber: part.partNumber, etag: part.etag };
+}
+
+/** DELETE /api/uploads/:sourceId?uploadId=…: gives up an upload (R2 drops unfinished ones after a week anyway). */
+export async function abortUpload(env: AppEnv, sourceId: string, uploadId: string) {
+  await env.FILES.resumeMultipartUpload(audioKey(uploadSource(sourceId)), uploadId).abort();
+  return { status: 'aborted' };
+}
+
+/**
+ * POST /api/uploads/:sourceId/complete {uploadId, parts, fileName, startedAt, timeZone, durationSeconds}:
+ * joins the parts and creates the recording, not transcribed yet.
+ */
+export async function completeUpload(env: AppEnv, sourceId: string, body: Record<string, unknown>) {
+  uploadSource(sourceId);
+  uploadType(body.fileName);
+  const startedAt = requireStart(body.startedAt, 'startedAt');
+  const uploadId = str(body.uploadId);
+  if (!uploadId || !Array.isArray(body.parts) || body.parts.length === 0) throw new HttpError(400, 'Send uploadId and parts');
+  const parts = body.parts.map((p) => {
+    const part = p as { partNumber?: unknown; etag?: unknown };
+    if (typeof part.partNumber !== 'number' || typeof part.etag !== 'string') throw new HttpError(400, 'parts must be [{partNumber, etag}]');
+    return { partNumber: part.partNumber, etag: part.etag };
+  });
+  const object = await env.FILES.resumeMultipartUpload(audioKey(sourceId), uploadId).complete(parts);
+  const fileName = String(body.fileName).slice(0, 255);
+  const metadata: Record<string, unknown> = {
+    id: sourceId,
+    file: fileName,
+    app: str(body.app)?.slice(0, 64) ?? 'Upload',
+    started_at: startedAt,
+    // The zone the start time was typed in; the time itself is in UTC.
+    time_zone: str(body.timeZone)?.slice(0, 64) ?? null,
+    duration_seconds: typeof body.durationSeconds === 'number' && body.durationSeconds > 0 ? Math.round(body.durationSeconds * 10) / 10 : null,
+    uploaded: true,
+    uploaded_at: utcSeconds(Date.now()),
+  };
+  const id = await upsertRecording(env, sourceId, object.size, metadata);
+  console.log(`Uploaded ${id}: ${fileName}, started ${startedAt} (${(object.size / 1_048_576).toFixed(1)} MB)`);
+  return { id };
+}
+
+/** POST /api/recordings/:id/transcribe: transcribes a recording that is not transcribed yet (?force=1: again). */
+export async function transcribeStored(env: AppEnv, id: string, url: URL): Promise<TranscriptResult> {
+  const recording = await requireRecording(env, id);
+  const metadata = recording.metadata ? parseJsonObject(recording.metadata, 'metadata') : {};
+  const levelsObject = await env.FILES.get(levelsKey(recording.source_id));
+  const levels = levelsObject ? parseLevels(await levelsObject.json()) : null;
   return transcribeRecording(env, id, metadata, levels, url);
 }
 
@@ -90,18 +207,6 @@ async function transcribeRecording(
 ): Promise<TranscriptResult> {
   const recording = await getRecording(env.DB, id);
   if (!recording) throw new HttpError(404, 'No such recording');
-  await env.DB.prepare(
-    `UPDATE recordings SET file = ?, app = ?, started_at = ?, duration_seconds = ?, metadata = ? WHERE id = ?`,
-  )
-    .bind(
-      str(metadata.file),
-      str(metadata.app),
-      str(metadata.started_at),
-      typeof metadata.duration_seconds === 'number' ? metadata.duration_seconds : null,
-      JSON.stringify(metadata),
-      id,
-    )
-    .run();
   if (levels) await env.FILES.put(levelsKey(recording.source_id), JSON.stringify(levels));
 
   const force = url.searchParams.get('force') === '1';
@@ -125,7 +230,7 @@ async function transcribeRecording(
 
   let stt: SttResponse;
   try {
-    stt = await transcribe(env, audio, str(metadata.file) ?? `${id}.m4a`);
+    stt = await transcribe(env, audio, str(metadata.file) ?? `${id}.m4a`, audio.httpMetadata?.contentType);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const permanent = error instanceof SttError && error.permanent;

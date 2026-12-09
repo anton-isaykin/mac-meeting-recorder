@@ -55,8 +55,11 @@ enum Finalizer {
         try? String(attempts + 1).write(to: attemptsURL, atomically: true, encoding: .utf8)
 
         let created = (try? fm.attributesOfItem(atPath: dir.path))?[.creationDate] as? Date
+        // Without session.json the start comes from the session id, which carries it to the second.
         let info = SessionInfo.load(from: dir)
-            ?? SessionInfo(id: dir.lastPathComponent, startedAt: created ?? Date(), manual: false)
+            ?? SessionInfo(id: dir.lastPathComponent,
+                           startedAt: SessionInfo.startDate(fromID: dir.lastPathComponent) ?? created ?? Date(),
+                           manual: false)
         let micURL = dir.appendingPathComponent(RecordingSession.micTrackName)
         let systemURL = dir.appendingPathComponent(RecordingSession.systemTrackName)
         let micFrames = frameCount(micURL)

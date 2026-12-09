@@ -1,19 +1,28 @@
 import { Check, Copy } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { api, sampleUrl } from '@/api';
+import { CHANGED, api, isTranscribingHere, sampleUrl, startTranscription } from '@/api';
 import type { Person, RecordingDetail, Speaker } from '@/api';
 import { ErrorNote, Muted, Notice, PageTitle, PlayButton, Section, Time } from '@/components/common';
 import { PersonPicker } from '@/components/PersonPicker';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { MATCH_HINTS, MATCH_LABELS, duration, whenAbsolute } from '@/lib/format';
+import { MATCH_HINTS, MATCH_LABELS, duration, shortError, whenAbsolute } from '@/lib/format';
 import { useData } from '@/lib/useData';
 import { cn } from '@/lib/utils';
 
 export function RecordingPage() {
   const { id = '' } = useParams();
-  const recording = useData(() => api.recording(id), [id]);
+  // A recording being transcribed changes by itself: check again every 5 s until it is done.
+  const recording = useData(() => api.recording(id), [id], {
+    pollMs: 5_000,
+    poll: (r) => r.status === 'transcribing' || isTranscribingHere(r.id),
+  });
+  const { reload } = recording;
+  useEffect(() => {
+    window.addEventListener(CHANGED, reload);
+    return () => window.removeEventListener(CHANGED, reload);
+  }, [reload]);
   const people = useData(api.people);
   const [note, setNote] = useState<string | null>(null);
   const data = recording.data;
@@ -39,6 +48,7 @@ export function RecordingPage() {
             {data.transcript && <CopyButton text={data.transcript} />}
           </PageTitle>
           <ErrorNote error={data.error} />
+          <TranscriptionState recording={data} />
           <Notice text={note} onClose={() => setNote(null)} />
           <Voices
             recording={data}
@@ -55,6 +65,42 @@ export function RecordingPage() {
         </>
       )}
     </>
+  );
+}
+
+/** Shown until the recording is transcribed: what is going on, or a button to start. */
+function TranscriptionState({ recording }: { recording: RecordingDetail }) {
+  const [error, setError] = useState<string | null>(null);
+  if (recording.status === 'transcribed') return null;
+  const here = isTranscribingHere(recording.id);
+  const start = async () => {
+    setError(null);
+    setError(await startTranscription(recording.id));
+  };
+  if (here || recording.status === 'transcribing') {
+    return (
+      <div role="status" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border bg-muted/50 px-3 py-2 text-sm">
+        <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />
+        <span className="flex-1">
+          {here ? 'Transcribing. Keep this tab open until it finishes: closing it stops the transcription.' : 'Being transcribed.'}
+        </span>
+        {!here && (
+          <Button variant="outline" size="xs" onClick={start} title="If it has been stuck for more than 30 minutes">
+            Start again
+          </Button>
+        )}
+        {error && <p className="w-full text-destructive">{shortError(error)}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border px-3 py-2 text-sm">
+      <span className="flex-1">{recording.status === 'failed' ? 'The transcription failed.' : 'Not transcribed yet.'}</span>
+      <Button size="xs" onClick={start}>
+        {recording.status === 'failed' ? 'Try again' : 'Transcribe'}
+      </Button>
+      {error && <p className="w-full text-destructive">{shortError(error)}</p>}
+    </div>
   );
 }
 

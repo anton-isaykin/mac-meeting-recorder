@@ -9,7 +9,9 @@ becomes one stereo `.m4a` file plus a `.json` file with details.
 
 Next to the app lives a Cloudflare Worker (`worker/`, deployed at `https://mr.isaykin.com`).
 Right after a recording is saved, the app uploads it to the worker, which keeps a copy in R2,
-transcribes it with ElevenLabs (separating the speakers) and stores the dialogue in D1. Only the
+transcribes it with ElevenLabs (separating the speakers) and stores the dialogue in D1, with the
+exact time the call started. Recordings made elsewhere (an iPhone Voice Memo, a Zoom cloud
+recording) can be uploaded through the worker's web page, with the start typed in Madrid or New York time. Only the
 app (with its bearer token) and a browser signed in with an allowed Google account can reach it.
 With `transcriptionServer` empty, nothing leaves this Mac.
 

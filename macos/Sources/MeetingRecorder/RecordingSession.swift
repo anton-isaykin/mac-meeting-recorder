@@ -29,6 +29,18 @@ struct SessionInfo: Codable {
 
     static let fileName = "session.json"
 
+    /// Session ids begin with the Mac's local time when the recording started: "20261207-223452-1A2B3C4D".
+    static let idDateFormat = "yyyyMMdd-HHmmss"
+
+    /// The start time carried in a session id, or nil for an id of another form.
+    static func startDate(fromID id: String) -> Date? {
+        guard id.count >= idDateFormat.count else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = idDateFormat
+        return formatter.date(from: String(id.prefix(idDateFormat.count)))
+    }
+
     func save(to dir: URL) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -107,7 +119,7 @@ final class RecordingSession {
     init(root: URL, trigger: MicUser?, manual: Bool) throws {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        formatter.dateFormat = SessionInfo.idDateFormat
         let startedAt = Date()
         let id = "\(formatter.string(from: startedAt))-\(UUID().uuidString.prefix(8))"
 

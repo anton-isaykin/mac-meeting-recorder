@@ -24,6 +24,8 @@ export interface RecordingRow {
   language: string | null;
   transcription_id: string | null;
   transcript: string | null;
+  /** The JSON the recording came with (the app's sidecar, or the upload form's fields). */
+  metadata: string | null;
   updated_at: string;
 }
 
@@ -286,7 +288,8 @@ export const MATCH_NOTES: Record<string, string> = {
 export async function renderRecording(db: D1Database, recording: RecordingRow, origin: string): Promise<string> {
   const speakers = await speakersOf(db, recording.id);
   const title = [
-    recording.started_at ? recording.started_at.replace('T', ' ').slice(0, 16) : recording.id,
+    // Kept in UTC; the interface shows it in the viewer's zone.
+    recording.started_at ? `${recording.started_at.replace('T', ' ').slice(0, 16)} UTC` : recording.id,
     recording.app,
     recording.duration_seconds ? formatTimestamp(recording.duration_seconds) : null,
     recording.language,

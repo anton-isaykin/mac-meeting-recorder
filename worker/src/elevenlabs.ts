@@ -23,7 +23,7 @@ export class SttError extends Error {
  * against the workspace speaker library.
  * The audio is streamed from R2 into the multipart body, so long calls never sit in memory.
  */
-export async function transcribe(env: Env, audio: R2ObjectBody, filename: string): Promise<SttResponse> {
+export async function transcribe(env: Env, audio: R2ObjectBody, filename: string, contentType = 'audio/mp4'): Promise<SttResponse> {
   const key = apiKey(env);
   const fields = requestFields(env);
   const boundary = `----MeetingRecorder${crypto.randomUUID().replaceAll('-', '')}`;
@@ -34,7 +34,7 @@ export async function transcribe(env: Env, audio: R2ObjectBody, filename: string
   }
   const safeName = filename.replace(/["\r\n\\]/g, '_');
   head += `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${safeName}"\r\n`;
-  head += `Content-Type: audio/mp4\r\n\r\n`;
+  head += `Content-Type: ${contentType.replace(/[\r\n]/g, '')}\r\n\r\n`;
   const headBytes = encoder.encode(head);
   const tailBytes = encoder.encode(`\r\n--${boundary}--\r\n`);
 
