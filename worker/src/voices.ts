@@ -14,7 +14,7 @@ import { HttpError, audioKey, transcriptKey } from './http.ts';
 import { newId } from './ids.ts';
 import type { AppEnv, PersonRef } from './http.ts';
 import { Mp4Error, frameSeconds, framesInSpans, readAacTrack, readAdts, silenceFrames } from './mp4.ts';
-import { refreshTranscripts, requireRecording, storedTranscript, transcriptResult } from './recordings.ts';
+import { refreshTranscripts, requireRecording, storedLevels, storedTranscript, transcriptResult } from './recordings.ts';
 import type { TranscriptResult } from './recordings.ts';
 import { createPerson, displayName, findByName, getPerson, removeOrphansStatement, speakersOf, writeTranscript } from './store.ts';
 
@@ -149,7 +149,7 @@ async function similarOutcome(env: AppEnv, voiceId: string, personId: string): P
   return { kind: 'conflict', voiceId, owner: ownerName };
 }
 
-/** GET …/speakers/:label/sample: what this voice says alone, as ADTS audio. */
+/** GET …/speakers/:label/sample: the voice sample (its cleanest solo speech), as ADTS audio. */
 export async function voiceSample(env: AppEnv, id: string, label: string): Promise<Response> {
   const recording = await requireRecording(env, id);
   const sample = await cutSample(env, recording.source_id, await storedTranscript(env, recording), label, 0);
@@ -160,8 +160,8 @@ export async function voiceSample(env: AppEnv, id: string, label: string): Promi
 }
 
 /**
- * The pieces of the recording where one voice speaks alone, as AAC frames copied out of the .m4a
- * (no decoding). With `minSeconds`, a short sample is padded with silence to that length.
+ * The voice sample of one voice (see `sampleSpans`), as AAC frames copied out of the .m4a (no
+ * decoding). With `minSeconds`, a short sample is padded with silence to that length.
  */
 async function cutSample(
   env: AppEnv,
@@ -170,7 +170,7 @@ async function cutSample(
   label: string,
   minSeconds: number,
 ): Promise<{ bytes: Uint8Array; speechSeconds: number } | null> {
-  const spans = sampleSpans(stt.words, label, SAMPLE_MAX_SPEECH_SECONDS);
+  const spans = sampleSpans(stt.words, label, SAMPLE_MAX_SPEECH_SECONDS, await storedLevels(env, sourceId));
   if (spans.length === 0) return null;
   const key = audioKey(sourceId);
   const head = await env.FILES.head(key);

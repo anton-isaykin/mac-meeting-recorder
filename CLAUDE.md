@@ -86,7 +86,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the
   `POST /recording` body (the audio part must be last; it goes to R2 without being buffered). `src/store.ts`: D1,
   linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
-  the channel levels, voice sample spans, relabeling). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
+  the channel levels, the voice sample: one window of up to a minute from the cleanest monologue, relabeling). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
   without decoding (Workers have no ffmpeg). Both unit-tested with `node --test` (`npm test`). Short samples
   are padded with silent AAC frames (mono/stereo) to pass the library's 10-second minimum.
 - Secrets (`ELEVENLABS_API_KEY`, `INGEST_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,

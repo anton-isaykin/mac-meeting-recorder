@@ -95,32 +95,72 @@ test('voices the speaker library did not recognize are speaker_N', () => {
   assert.equal(isAnonymousLabel('anton'), false);
 });
 
-test('a voice sample keeps only the stretches where the voice speaks alone', () => {
+/** Steady speech of one voice from `from` to `to`: a 0.4-second word every half second. */
+function speech(label: string, from: number, to: number): SttWord[] {
+  const out: SttWord[] = [];
+  for (let t = from; t + 0.4 <= to + 1e-9; t += 0.5) out.push(w('word', t, t + 0.4, label));
+  return out;
+}
+const lengthOf = (spans: [number, number][]) => spans.reduce((sum, [a, b]) => sum + b - a, 0);
+
+test('a voice sample is one piece from the middle of the longest monologue', () => {
   const words = [
-    w('One', 0, 1, 'speaker_1'),
-    w('two', 1.2, 2, 'speaker_1'),
-    w('Other', 2.1, 3, 'speaker_0'),
-    w('three', 3.05, 4, 'speaker_1'),
-    w('four', 6, 7, 'speaker_1'), // after a pause of 2 s: a separate piece
-    w('x', 9, 9.2, 'speaker_1'), // too short alone
+    ...speech('speaker_0', 0, 10),
+    ...speech('speaker_1', 10, 12), // a short remark in a discussion
+    ...speech('speaker_0', 12, 14),
+    ...speech('speaker_1', 14, 314), // five minutes without interruption
+    ...speech('speaker_0', 314, 320),
   ];
-  assert.deepEqual(sampleSpans(words, 'speaker_1', 60), [
-    [0, 2.1], // padded at the end, but only up to where the other voice starts
-    [3, 4.15], // padded at the start, but not into the other voice
-    [5.85, 7.15],
-  ]);
+  const spans = sampleSpans(words, 'speaker_1', 55);
+  assert.equal(spans.length, 1);
+  const [[start, end]] = spans;
+  assert.ok(end - start <= 55 && end - start > 54, `${start}-${end}`);
+  assert.ok(Math.abs((start + end) / 2 - 164) < 2, `centered near the middle: ${start}-${end}`);
 });
 
-test('a voice sample takes the longest stretches first, up to the limit', () => {
-  const words = [w('a', 0, 1, 'speaker_0'), w('b', 5, 9, 'speaker_0'), w('c', 20, 22, 'speaker_0')];
-  const spans = sampleSpans(words, 'speaker_0', 5);
-  assert.deepEqual(
-    spans.map(([a, b]) => [a, Math.round(b * 100) / 100]),
-    [
-      [4.85, 9.15],
-      [19.85, 20.55],
-    ],
-  );
+test('a voice sample keeps a guard second away from other voices', () => {
+  const words = [...speech('speaker_0', 0, 5), ...speech('speaker_1', 5, 35), ...speech('speaker_0', 35, 40)];
+  const [[start, end]] = sampleSpans(words, 'speaker_1', 55);
+  assert.ok(start >= 5.85 && end <= 34.15, `${start}-${end}`);
+});
+
+test('a voice sample avoids a monologue with the other channel heard over it', () => {
+  // A remote voice (system channel). During its first, longer monologue you type and talk (mic loud).
+  const words = [
+    ...speech('speaker_1', 0, 60),
+    ...speech('speaker_0', 60, 100),
+    ...speech('speaker_1', 100, 140),
+    ...speech('speaker_0', 140, 150),
+  ];
+  const remote: [number, number][] = [[0, 60], [100, 140]];
+  const spans = sampleSpans(words, 'speaker_1', 55, levels(150, [[0, 60], [60, 100], [140, 150]], remote));
+  assert.equal(spans.length, 1);
+  assert.ok(spans[0][0] > 100 && spans[0][1] < 140, `${spans[0]}`);
+});
+
+test('a voice that never talks long gets several short pieces, up to enough speech', () => {
+  const words: SttWord[] = [];
+  for (let t = 0; t < 200; t += 5) words.push(...speech('speaker_0', t, t + 2), ...speech('speaker_1', t + 2, t + 5));
+  const spans = sampleSpans(words, 'speaker_0', 55);
+  assert.ok(spans.length > 5, `${spans.length} pieces`);
+  assert.ok(lengthOf(spans) >= 20 && lengthOf(spans) <= 55, `${lengthOf(spans)} s`);
+  for (const [a, b] of spans) assert.ok(Math.floor(a / 5) === Math.floor(b / 5) && b % 5 <= 2.0001, `${a}-${b} stays in the voice's own turn`);
+});
+
+test('a voice with only one short remark still has a sample', () => {
+  const words = [...speech('speaker_0', 0, 10), w('Yes', 10, 10.5, 'speaker_1'), ...speech('speaker_0', 10.6, 20)];
+  assert.deepEqual(sampleSpans(words, 'speaker_1', 55), [[9.9, 10.6]]);
+  assert.deepEqual(sampleSpans(words, 'speaker_9', 55), []);
+});
+
+test('a sound event interrupts a monologue', () => {
+  const words: SttWord[] = [
+    ...speech('speaker_0', 0, 30),
+    { text: '(music)', start: 30, end: 31, type: 'audio_event', speaker_id: null },
+    ...speech('speaker_0', 31, 40),
+  ];
+  const [[start, end]] = sampleSpans(words, 'speaker_0', 55);
+  assert.ok(start >= 0 && end <= 29.2, `${start}-${end}`);
 });
 
 test('relabeling makes the transcript look as if the library had recognized the voice', () => {

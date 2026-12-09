@@ -193,8 +193,7 @@ export async function completeUpload(env: AppEnv, sourceId: string, body: Record
 export async function transcribeStored(env: AppEnv, id: string, url: URL): Promise<TranscriptResult> {
   const recording = await requireRecording(env, id);
   const metadata = recording.metadata ? parseJsonObject(recording.metadata, 'metadata') : {};
-  const levelsObject = await env.FILES.get(levelsKey(recording.source_id));
-  const levels = levelsObject ? parseLevels(await levelsObject.json()) : null;
+  const levels = await storedLevels(env, recording.source_id);
   return transcribeRecording(env, id, metadata, levels, url);
 }
 
@@ -248,8 +247,7 @@ async function transcribeRecording(
 export async function rebuildRecording(env: AppEnv, id: string, url: URL): Promise<TranscriptResult> {
   const recording = await requireRecording(env, id);
   const stt = await storedTranscript(env, recording);
-  const levelsObject = await env.FILES.get(levelsKey(recording.source_id));
-  const levels = levelsObject ? parseLevels(await levelsObject.json()) : null;
+  const levels = await storedLevels(env, recording.source_id);
   await saveTranscript(env.DB, id, stt, levels, libraryNames(env));
   return transcriptResult(env, id, url, 'rebuilt');
 }
@@ -305,6 +303,12 @@ export async function requireRecording(env: AppEnv, id: string): Promise<Recordi
   const recording = await getRecording(env.DB, id);
   if (!recording) throw new HttpError(404, `No recording ${id}`);
   return recording;
+}
+
+/** The channel levels the app sent with a recording; null for an upload from the browser. */
+export async function storedLevels(env: AppEnv, sourceId: string): Promise<Levels | null> {
+  const stored = await env.FILES.get(levelsKey(sourceId));
+  return stored ? parseLevels(await stored.json()) : null;
 }
 
 /** The raw ElevenLabs transcript of a recording. */
