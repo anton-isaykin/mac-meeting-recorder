@@ -85,6 +85,8 @@ function requestFields(env: Env): [string, string][] {
     ['diarize', 'true'],
     ['timestamps_granularity', 'word'],
     ['tag_audio_events', 'true'],
+    // A clean transcript: no filler words ("um", "uh"), false starts or other disfluencies.
+    ['no_verbatim', 'true'],
     // Voices registered in the library come back with their speaker id instead of speaker_N.
     ['use_speaker_library', 'true'],
   ];
