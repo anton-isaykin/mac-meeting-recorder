@@ -1,6 +1,6 @@
-import { Check, Copy, Pencil } from 'lucide-react';
+import { Check, Copy, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useNavigate, useParams } from 'react-router';
 import { CHANGED, api, audioUrl, isTranscribingHere, sampleUrl, startTranscription } from '@/api';
 import type { Person, RecordingDetail, Speaker } from '@/api';
 import { ErrorNote, Muted, Notice, PageTitle, PlayButton, Section, Time } from '@/components/common';
@@ -59,7 +59,10 @@ export function RecordingPage() {
               </>
             }
           >
-            {data.transcript && <CopyButton text={data.transcript} />}
+            <div className="flex items-center gap-2">
+              {data.transcript && <CopyButton text={data.transcript} />}
+              <DeleteRecordingButton recording={data} />
+            </div>
           </PageTitle>
           <ErrorNote error={data.error} />
           <TranscriptionState recording={data} />
@@ -324,6 +327,44 @@ function Dialogue({ recording, onSeek }: { recording: RecordingDetail; onSeek: (
         ))}
       </TableBody>
     </Table>
+  );
+}
+
+function DeleteRecordingButton({ recording }: { recording: RecordingDetail }) {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const what = recording.title ? `“${recording.title}”` : `the recording of ${whenAbsolute(recording.startedAt, recording.id)}`;
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        className="text-muted-foreground hover:text-destructive"
+        disabled={busy}
+        title={error ?? 'Delete this recording'}
+        onClick={async () => {
+          const question =
+            `Delete ${what}?\n\n` +
+            'The audio, the transcript and who spoke in it are removed from the server. People and ElevenLabs profiles stay. ' +
+            'The file on your Mac is not touched. This cannot be undone.';
+          if (!confirm(question)) return;
+          setBusy(true);
+          setError(null);
+          try {
+            await api.deleteRecording(recording.id);
+            navigate('/');
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+            setBusy(false);
+          }
+        }}
+      >
+        <Trash2 />
+        Delete
+      </Button>
+      {error && <span className="text-sm text-destructive">{shortError(error)}</span>}
+    </>
   );
 }
 

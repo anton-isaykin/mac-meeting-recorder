@@ -10,6 +10,7 @@
 // voice registers a sample of it in the speaker library, so the next call recognizes it.
 import { Hono } from 'hono';
 import { authenticate } from './auth.ts';
+import { deletePerson, deleteRecording } from './deletion.ts';
 import { HttpError, personRef, readJson } from './http.ts';
 import { isId } from './ids.ts';
 import type { AppEnv } from './http.ts';
@@ -28,7 +29,7 @@ import {
   transcriptResult,
   uploadPart,
 } from './recordings.ts';
-import { assignSpeaker, deleteProfile, linkProfile, voiceSample, voicesOverview } from './voices.ts';
+import { assignSpeaker, deleteProfile, linkProfile, profileSample, voiceSample, voicesOverview } from './voices.ts';
 
 const HELP = `MeetingRecorder transcription worker
 
@@ -46,6 +47,7 @@ GET    /api/recordings                      list recordings
 GET    /api/recordings/:id                  one recording with its voices and transcript
                                             (?format=text: as console text, also printed)
 PATCH  /api/recordings/:id                  {"title":"Weekly sync"}: rename the call ("" clears the name)
+DELETE /api/recordings/:id                  delete the recording, its files and who spoke in it
 GET    /api/recordings/:id/audio            the whole recording (answers Range requests)
 POST   /api/recordings/:id/transcribe       transcribe a recording that is not transcribed yet (?force=1: again)
 POST   /api/recordings/:id/rebuild          relink voices from the stored transcript (no new transcription)
@@ -55,9 +57,11 @@ PUT    /api/recordings/:id/speakers/:label  {"personId":"per_..."} or {"name":"M
                                             an unknown voice (speaker_N) is registered in the speaker library
 GET    /api/people                          everyone heard so far, with their speaker library profiles
 PATCH  /api/people/:id                      {"name":"Maria Ivanova"}: rename
+DELETE /api/people/:id                      delete the person and their speaker library profiles
 POST   /api/people/:id/merge                {"into":"per_..."}: person :id is the same as that person
 GET    /api/voices                          unregistered voices of recordings, and all library profiles
 PUT    /api/profiles/:voiceId               {"personId":"per_..."} or {"name":"..."}: whose voice a library profile is
+GET    /api/profiles/:voiceId/sample        what a library profile sounds like (audio/aac)
 DELETE /api/profiles/:voiceId               delete a profile from the speaker library
 GET    /auth/logout                         sign out of the browser session
 
@@ -102,6 +106,7 @@ api.get('/recordings/:id', async (c) => {
   return c.json(await recordingDetail(c.env, id));
 });
 api.patch('/recordings/:id', async (c) => c.json(await renameRecording(c.env, recordingId(c.req.param('id')), await readJson(c.req.raw))));
+api.delete('/recordings/:id', async (c) => c.json(await deleteRecording(c.env, recordingId(c.req.param('id')))));
 api.get('/recordings/:id/audio', (c) => recordingAudio(c.env, recordingId(c.req.param('id')), c.req.raw));
 api.post('/recordings/:id/transcribe', async (c) => c.json(await transcribeStored(c.env, recordingId(c.req.param('id')), new URL(c.req.url))));
 api.post('/recordings/:id/rebuild', async (c) => c.json(await rebuildRecording(c.env, recordingId(c.req.param('id')), new URL(c.req.url))));
@@ -123,6 +128,7 @@ api.patch('/people/:id', async (c) => {
   const body = await readJson(c.req.raw);
   return c.json(await renamePerson(c.env, personId(c.req.param('id')), typeof body.name === 'string' ? body.name : ''));
 });
+api.delete('/people/:id', async (c) => c.json(await deletePerson(c.env, personId(c.req.param('id')))));
 api.post('/people/:id/merge', async (c) => {
   const body = await readJson(c.req.raw);
   return c.json(await mergePerson(c.env, personId(c.req.param('id')), isId(body.into, 'per') ? body.into : ''));
@@ -130,6 +136,7 @@ api.post('/people/:id/merge', async (c) => {
 
 api.get('/voices', async (c) => c.json(await voicesOverview(c.env)));
 api.put('/profiles/:voiceId', async (c) => c.json(await linkProfile(c.env, voiceId(c.req.param('voiceId')), personRef(await readJson(c.req.raw)))));
+api.get('/profiles/:voiceId/sample', (c) => profileSample(c.env, voiceId(c.req.param('voiceId'))));
 api.delete('/profiles/:voiceId', async (c) => c.json(await deleteProfile(c.env, voiceId(c.req.param('voiceId')))));
 
 api.all('*', (c) => c.json({ error: `No route for ${c.req.method} ${c.req.path}. GET / lists the endpoints.` }, 404));

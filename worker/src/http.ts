@@ -20,6 +20,8 @@ export const SOURCE_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 export const audioKey = (id: string) => `audio/${id}.m4a`;
 export const levelsKey = (id: string) => `levels/${id}.json`;
 export const transcriptKey = (id: string) => `transcripts/${id}.json`;
+/** The exact sample a speaker library profile was registered from (ElevenLabs cannot give it back). */
+export const profileSampleKey = (voiceId: string) => `samples/${voiceId}.aac`;
 
 /** `{"personId": "per_..."}` or `{"name": "..."}`, the way every "who is this" request names a person. */
 export type PersonRef = { personId: string } | { name: string };

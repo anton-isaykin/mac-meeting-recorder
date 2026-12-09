@@ -134,12 +134,16 @@ export const api = {
   linkProfile: (voiceId: string, ref: PersonRef) => call('PUT', `/profiles/${encodeURIComponent(voiceId)}`, ref),
   deleteProfile: (voiceId: string) => call('DELETE', `/profiles/${encodeURIComponent(voiceId)}`),
   renamePerson: (id: string, name: string) => call('PATCH', `/people/${id}`, { name }),
+  deleteRecording: (id: string) => call('DELETE', `/recordings/${encodeURIComponent(id)}`),
+  deletePerson: (id: string) => call<{ profiles: number; recordings: number }>('DELETE', `/people/${id}`),
   rename: (id: string, title: string) => call<{ id: string; title: string | null }>('PATCH', `/recordings/${encodeURIComponent(id)}`, { title }),
   transcribe: (id: string) => call<{ id: string; status: string }>('POST', `/recordings/${encodeURIComponent(id)}/transcribe`),
   mergePerson: (id: string, into: string) => call('POST', `/people/${id}/merge`, { into }),
 };
 
 export const audioUrl = (recordingId: string) => `/api/recordings/${encodeURIComponent(recordingId)}/audio`;
+
+export const profileSampleUrl = (voiceId: string) => `/api/profiles/${encodeURIComponent(voiceId)}/sample`;
 
 export const sampleUrl = (recordingId: string, label: string) =>
   `/api/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}/sample`;

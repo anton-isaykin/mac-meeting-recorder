@@ -83,7 +83,9 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   their ElevenLabs speaker ids). A recording keeps the app's own id as `source_id`: uploads are matched by it
   and the R2 files are named after it (`audio/<source_id>.m4a`, `levels/…`, `transcripts/…`).
 - Recordings have a `title` (the call's name: from the app, the upload form, or edited in the interface; an edited
-  one survives a re-upload, `title_edited`). `GET /api/recordings/:id/audio` serves the whole file with Range support.
+  one survives a re-upload, `title_edited`). `GET /api/recordings/:id/audio` serves the whole file with Range support. `src/deletion.ts` deletes
+  recordings (rows and R2 files) and people (with their library profiles). A profile's registered sample is kept in
+  R2 as `samples/<voice id>.aac` (ElevenLabs cannot return it); older profiles are cut again from a recording.
 - `src/recordings.ts`: upload (the app's `POST /recording`, and the browser form's R2 multipart upload under
   `/api/uploads`, `.m4a`/`.mp4`/`.mov` only), transcription, reading recordings. Every recording must carry when the
   call started (`started_at`, ISO 8601 with a zone; `src/time.ts`); it is stored in UTC. The app fills it from the

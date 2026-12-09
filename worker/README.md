@@ -68,6 +68,7 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | `GET /api/recordings` | all recordings with their status |
 | `GET /api/recordings/:id` | one recording: details, voices, transcript; `?format=text` for console text (also printed) |
 | `PATCH /api/recordings/:id` | `{"title": "Weekly sync"}`: renames the call (`""` clears the name). A name set here is kept when the app uploads the recording again |
+| `DELETE /api/recordings/:id` | deletes the recording: its row, who spoke in it, and its audio, levels and transcript in R2. People known only from it go too unless named by hand; speaker library profiles stay. The file on the Mac is not touched |
 | `GET /api/recordings/:id/audio` | the whole recording, for the player on the recording page; answers `Range` requests (206) so it can seek |
 | `POST /api/recordings/:id/transcribe` | transcribes a recording that is not transcribed yet (an upload from the form, or one that failed); `?force=1` again |
 | `POST /api/uploads` | `{"fileName": "call.m4a"}` (`.m4a`, `.mp4` or `.mov`): starts an upload from the browser; answers `sourceId`, `uploadId`, `partBytes` |
@@ -79,9 +80,11 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | `PUT /api/recordings/:id/speakers/:label` | `{"personId": "per_…"}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. An unknown voice (`speaker_N`) is registered in the speaker library (see below) |
 | `GET /api/people` | everyone heard so far: id, name, aliases, ElevenLabs profiles, number of recordings |
 | `PATCH /api/people/:id` | `{"name": "Maria Ivanova"}`: rename |
+| `DELETE /api/people/:id` | deletes the person and their speaker library profiles; their voices in recordings become unnamed again (naming one registers it anew). Not for yourself |
 | `POST /api/people/:id/merge` | `{"into": "per_…"}`: this person is the same as that one (voices, profiles and aliases move there) |
 | `GET /api/voices` | voices of recordings that are not in the speaker library, and every library profile with its person |
 | `PUT /api/profiles/:voiceId` | `{"personId": "per_…"}` or `{"name": "..."}`: whose voice a library profile is (several profiles may belong to one person) |
+| `GET /api/profiles/:voiceId/sample` | what a library profile sounds like (`audio/aac`): the sample it was registered from, or, for an older profile or one made on the website, the voice cut again from a recording where ElevenLabs recognized it (header `x-sample`) |
 | `DELETE /api/profiles/:voiceId` | deletes a profile from the speaker library; recordings keep who their voices are |
 
 By hand: `curl -F 'metadata={"id":"test-1","started_at":"2026-12-07T22:34:52+01:00"}' -F audio=@call.m4a localhost:8787/recording`.
@@ -148,6 +151,12 @@ here `voi_…` (`src/ids.ts`). Ids of one kind sort by creation time; a recordin
 time the call started. The app's own id for a recording (the `id` of its sidecar) is kept as
 `recordings.source_id`: a second upload with the same id updates the same recording, and the files
 in R2 are named after it (`audio/<source id>.m4a`, `levels/…`, `transcripts/…`).
+
+**Voice samples.** Naming an unknown voice cuts its speech out of the call's `.m4a` in R2 (AAC
+frames copied, no re-encoding) and sends that to ElevenLabs, which builds the profile from it and
+never gives the audio back. Since profiles keep a copy, the exact sample is stored in R2 as
+`samples/<voice id>.aac`. The play button next to a voice of a recording cuts that voice again from
+the recording each time; nothing of it is stored.
 
 **Speaker library caveats.** Creating, listing and deleting library profiles
 (`/v1/speech-to-text/speakers`) works with the API key but is not in the public API reference:

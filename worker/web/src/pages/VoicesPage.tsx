@@ -1,7 +1,7 @@
 import { Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { api, sampleUrl } from '@/api';
+import { api, profileSampleUrl, sampleUrl } from '@/api';
 import type { Fragment, Person, Profile } from '@/api';
 import { ErrorNote, Muted, Notice, PageTitle, PlayButton, Section, Time } from '@/components/common';
 import { PersonPicker } from '@/components/PersonPicker';
@@ -198,6 +198,9 @@ function ProfilesTable({ profiles, people, onChange }: { profiles: Profile[]; pe
     <Table className="min-w-[36rem]">
       <TableHeader>
         <TableRow>
+          <TableHead className="w-0 pr-0">
+            <span className="sr-only">Listen</span>
+          </TableHead>
           <TableHead className="w-full">Profile</TableHead>
           <TableHead className="text-right" title="Recordings in which ElevenLabs recognized this profile">
             Recordings
@@ -211,6 +214,9 @@ function ProfilesTable({ profiles, people, onChange }: { profiles: Profile[]; pe
       <TableBody>
         {profiles.map((p) => (
           <TableRow key={p.id}>
+            <TableCell className="pr-0">
+              <PlayButton src={profileSampleUrl(p.id)} label={`the voice of profile ${p.id}`} />
+            </TableCell>
             <TableCell>
               <span className="font-mono text-xs">{p.id}</span>
               {p.libraryName && p.libraryName !== p.personName && (

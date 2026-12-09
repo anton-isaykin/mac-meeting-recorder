@@ -1,4 +1,4 @@
-import { Pencil } from 'lucide-react';
+import { Pencil, Trash2 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '@/api';
@@ -30,6 +30,9 @@ export function PeoplePage() {
               <TableHead>Last heard</TableHead>
               <TableHead title="Profiles of this person's voice in the ElevenLabs speaker library">ElevenLabs profiles</TableHead>
               <TableHead>Merge</TableHead>
+              <TableHead className="w-0">
+                <span className="sr-only">Delete</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -168,6 +171,33 @@ function PersonRow({ person: p, people, onDone }: { person: Person; people: Pers
                 ))}
             </SelectContent>
           </Select>
+        )}
+      </TableCell>
+      <TableCell className="pl-0">
+        {!p.isMe && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="text-muted-foreground hover:text-destructive"
+            title={`Delete ${p.displayName}`}
+            aria-label={`Delete ${p.displayName}`}
+            onClick={() => {
+              const profiles = p.voices.length;
+              const question =
+                `Delete ${p.displayName}?\n\n` +
+                (profiles > 0
+                  ? `${profiles === 1 ? 'Their ElevenLabs profile is' : `Their ${profiles} ElevenLabs profiles are`} deleted too, so future calls will not recognize this voice. `
+                  : '') +
+                (p.recordings > 0
+                  ? `In ${p.recordings === 1 ? '1 recording' : `${p.recordings} recordings`} the voice becomes unnamed again; you can name it again there. `
+                  : '') +
+                'The recordings themselves stay. This cannot be undone.';
+              if (!confirm(question)) return;
+              void run(() => api.deletePerson(p.id), `Deleted ${p.displayName}.`);
+            }}
+          >
+            <Trash2 />
+          </Button>
         )}
       </TableCell>
     </TableRow>
