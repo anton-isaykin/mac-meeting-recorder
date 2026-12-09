@@ -155,6 +155,10 @@ QuickTime file carries with its UTC offset, otherwise from the creation time ins
 recorder writes that when the recording starts, but an app that exports a copy writes the moment of
 the export.
 
+A file dropped on any page of the interface, or pasted with ⌘V, opens `/upload` with it. Voice
+Memos on a Mac drags a recording as a "file promise", which a browser may not turn into a file: the
+page then says so and suggests ⌘C in Voice Memos and ⌘V in the page, or going through Finder.
+
 **Transcription runs in the background.** `POST /recording` and `POST /api/recordings/:id/transcribe`
 only start it and answer at once; a Cloudflare Workflow (`TranscribeWorkflow`, `src/workflow.ts`)
 sends the audio to ElevenLabs and stores the result, so the app or the browser tab may go away. The

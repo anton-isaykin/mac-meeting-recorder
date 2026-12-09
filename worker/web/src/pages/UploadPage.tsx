@@ -6,6 +6,7 @@ import { ErrorNote, Muted, PageTitle } from '@/components/common';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { DROPPED, takeDropped } from '@/lib/dropped';
 import { guessStart, mediaDuration } from '@/lib/fileStart';
 import type { StartGuess } from '@/lib/fileStart';
 import { duration } from '@/lib/format';
@@ -41,6 +42,25 @@ export function UploadPage() {
 
   useEffect(() => () => abort.current?.abort(), []);
 
+  // A file dropped or pasted anywhere in the interface lands here (see Layout).
+  const picker = useRef<(file: File | null) => void>(() => {});
+  useEffect(() => {
+    const take = () => {
+      const dropped = takeDropped();
+      if (!dropped) return;
+      if ('file' in dropped) return picker.current(dropped.file);
+      picker.current(null);
+      setFileError(
+        'The browser did not get a file from that drag' +
+          (dropped.nothing ? ` (it got: ${dropped.nothing})` : '') +
+          '. From Voice Memos: select the recording, press ⌘C, then ⌘V here; or drag it to a Finder folder first and drop it from there.',
+      );
+    };
+    take();
+    window.addEventListener(DROPPED, take);
+    return () => window.removeEventListener(DROPPED, take);
+  }, []);
+
   useEffect(() => {
     if (!guess || typed) return;
     // An instant is shown on the clock of the picked zone; a bare date and time stay as the file has them.
@@ -59,10 +79,15 @@ export function UploadPage() {
     setGuess(null);
     setFile(null);
     if (!next) return;
-    const extension = next.name.split('.').pop()?.toLowerCase() ?? '';
-    if (!EXTENSIONS.includes(extension)) {
-      setFileError('Pick an .m4a, .qta, .mp4 or .mov file.');
-      return;
+    if (sending !== null) return;
+    if (!EXTENSIONS.includes(next.name.split('.').pop()?.toLowerCase() ?? '')) {
+      // A file handed over without its extension is known by how it begins.
+      const extension = await containerOf(next);
+      if (!extension) {
+        setFileError('Pick an .m4a, .qta, .mp4 or .mov file.');
+        return;
+      }
+      next = new File([next], `${next.name || 'Recording'}.${extension}`, { type: next.type, lastModified: next.lastModified });
     }
     if (next.size > MAX_BYTES) {
       setFileError('The file is larger than 3 GB, the most ElevenLabs takes.');
@@ -84,6 +109,8 @@ export function UploadPage() {
       setTime('');
     }
   }
+
+  picker.current = (next) => void pick(next);
 
   const start = useMemo(() => zonedToUtc(date, time, zone), [date, time, zone]);
   // The form asks for minutes; the seconds of an untouched guess are kept.
@@ -126,7 +153,7 @@ export function UploadPage() {
           ← Recordings
         </Link>
       </p>
-      <PageTitle title="Upload a recording" subtitle="A Voice Memo (drag it here straight from the Voice Memos app) or a Zoom cloud recording, transcribed like the app’s calls." />
+      <PageTitle title="Upload a recording" subtitle="A Voice Memo or a Zoom cloud recording, transcribed like the app’s calls. A file dropped on any page of this site comes here." />
       <form onSubmit={submit} className="max-w-xl space-y-6">
         <div>
           <label htmlFor="file" className={fieldLabel}>
@@ -139,11 +166,6 @@ export function UploadPage() {
               'has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
               sending !== null && 'pointer-events-none opacity-60',
             )}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              void pick(e.dataTransfer.files[0] ?? null);
-            }}
           >
             <FileAudio className="size-5 shrink-0 text-muted-foreground" />
             {file ? (
@@ -154,7 +176,7 @@ export function UploadPage() {
                 </span>
               </span>
             ) : (
-              <span className="text-muted-foreground">Choose a file or drop it here</span>
+              <span className="text-muted-foreground">Choose a file, drop it anywhere on the page, or paste it (⌘V)</span>
             )}
             <input
               id="file"
@@ -248,6 +270,13 @@ export function UploadPage() {
       </form>
     </>
   );
+}
+
+/** "qta" or "m4a" for a QuickTime or MPEG-4 file, told by its first bytes; null for anything else. */
+async function containerOf(file: File): Promise<string | null> {
+  const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  if (head.length < 12 || String.fromCharCode(...head.subarray(4, 8)) !== 'ftyp') return null;
+  return String.fromCharCode(...head.subarray(8, 12)) === 'qt  ' ? 'qta' : 'm4a';
 }
 
 /** The same moment on the clocks of the other zones, to check the time against. */

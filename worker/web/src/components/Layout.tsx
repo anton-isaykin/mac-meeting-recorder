@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { CHANGED, api } from '@/api';
+import { droppedFrom, offerDropped } from '@/lib/dropped';
 import { cn } from '@/lib/utils';
 
 const focus = 'rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 export function Layout() {
   const unknown = useUnknownVoices();
+  const dragging = useFileDrop();
   const links = [
     { to: '/', label: 'Recordings', end: true },
     { to: '/voices', label: 'Voices', count: unknown },
@@ -54,8 +56,75 @@ export function Layout() {
       <main className="mx-auto max-w-5xl px-4 py-6">
         <Outlet />
       </main>
+      {dragging && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-6" aria-hidden>
+          <div className="rounded-lg border-2 border-dashed border-foreground/40 px-10 py-8 text-center">
+            <p className="text-base font-medium">Drop the recording to upload it</p>
+            <p className="mt-1 text-sm text-muted-foreground">.m4a, .qta, .mp4 or .mov</p>
+          </div>
+        </div>
+      )}
     </div>
   );
+}
+
+/**
+ * A file dropped anywhere on any page, or pasted (⌘V), opens the upload page with it. Returns
+ * whether something is being dragged over the window now.
+ */
+function useFileDrop(): boolean {
+  const navigate = useNavigate();
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    // dragenter and dragleave fire for every element the pointer crosses: count them.
+    let depth = 0;
+    const receive = (data: DataTransfer | null) => {
+      const dropped = droppedFrom(data);
+      if (!dropped) return false;
+      offerDropped(dropped);
+      navigate('/upload');
+      return true;
+    };
+    const enter = (e: DragEvent) => {
+      // A drag from another app; one that started in this page carries no files.
+      const types = e.dataTransfer?.types ?? [];
+      if (types.length > 0 && !types.includes('Files')) return;
+      depth += 1;
+      setDragging(true);
+    };
+    const leave = () => {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDragging(false);
+    };
+    // Without this the browser refuses the drop (or opens the file instead of the page).
+    const over = (e: DragEvent) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+    const drop = (e: DragEvent) => {
+      e.preventDefault();
+      depth = 0;
+      setDragging(false);
+      receive(e.dataTransfer);
+    };
+    const paste = (e: ClipboardEvent) => {
+      if (!e.clipboardData || e.clipboardData.files.length === 0) return;
+      if (receive(e.clipboardData)) e.preventDefault();
+    };
+    window.addEventListener('dragenter', enter);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('dragover', over);
+    window.addEventListener('drop', drop);
+    window.addEventListener('paste', paste);
+    return () => {
+      window.removeEventListener('dragenter', enter);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('drop', drop);
+      window.removeEventListener('paste', paste);
+    };
+  }, [navigate]);
+  return dragging;
 }
 
 /** Unknown voices across all recordings, counted again on every page change and after every change. */
