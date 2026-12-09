@@ -19,6 +19,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Permission states are refreshed in the background: the system-audio check is an IPC call.
     private var micPermission = PermissionState.unknown
     private var systemAudioPermission = PermissionState.unknown
+    private var accessibilityPermission = PermissionState.unknown
     private let permissionQueue = DispatchQueue(label: "dev.local.MeetingRecorder.permissions", qos: .utility)
 
     // MARK: Lifecycle
@@ -145,9 +146,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionQueue.async {
             let mic = Permissions.microphone
             let systemAudio = Permissions.systemAudio
+            let accessibility = Permissions.accessibility
             DispatchQueue.main.async {
                 self.micPermission = mic
                 self.systemAudioPermission = systemAudio
+                self.accessibilityPermission = accessibility
             }
         }
     }
@@ -178,13 +181,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func statusText() -> String {
         if let session = recorder.session {
             let elapsed = Format.duration(Date().timeIntervalSince(session.startedAt))
+            let name = session.title.map { "\(session.displayName): \($0)" } ?? session.displayName
             if let left = recorder.secondsUntilSave {
                 return "Call ended? Saving in \(Int(left)) s unless it resumes"
             }
             if recorder.micReleasedAt != nil {
-                return "Recording \(session.displayName) — \(elapsed) (microphone released, call audio still playing)"
+                return "Recording \(name) — \(elapsed) (microphone released, call audio still playing)"
             }
-            return "Recording \(session.displayName) — \(elapsed)"
+            return "Recording \(name) — \(elapsed)"
         }
         if let until = recorder.pausedUntil {
             return "Auto-recording paused until \(Format.time(until))"
@@ -294,6 +298,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         submenu.autoenablesItems = false
         submenu.addItem(action("Microphone: \(micPermission.label)…", #selector(openMicrophoneSettings)))
         submenu.addItem(action("System Audio Recording: \(systemAudioPermission.label)…", #selector(openSystemAudioSettings)))
+        submenu.addItem(action("Call Titles (Accessibility): \(accessibilityPermission.label)…", #selector(openAccessibilitySettings)))
         let agent = LaunchAgent.isLaunchedByLaunchd ? LaunchAgent.statusDescription : "\(LaunchAgent.statusDescription) (this copy runs without it)"
         submenu.addItem(action("Start at Login: \(agent)…", #selector(openLoginItems)))
         item.submenu = submenu
@@ -371,6 +376,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSystemAudioSettings() {
         if systemAudioPermission == .notDetermined { Permissions.requestSystemAudio() } else { Permissions.openSystemAudioSettings() }
+    }
+
+    @objc private func openAccessibilitySettings() {
+        if accessibilityPermission == .granted { Permissions.openAccessibilitySettings() } else { CallTitle.requestTrust() }
     }
 
     @objc private func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }

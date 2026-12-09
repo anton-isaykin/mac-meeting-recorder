@@ -20,7 +20,9 @@ import {
   listRecordings,
   rebuildRecording,
   receiveRecording,
+  recordingAudio,
   recordingDetail,
+  renameRecording,
   startUpload,
   transcribeStored,
   transcriptResult,
@@ -32,17 +34,19 @@ const HELP = `MeetingRecorder transcription worker
 
 POST   /recording                           multipart/form-data, in this order: "metadata" (JSON with
                                             "id" and "started_at", when the call started, ISO 8601 with
-                                            its zone), "levels" (JSON, optional), "audio" (the .m4a,
+                                            its zone; "title", the call's name, optional), "levels" (JSON, optional), "audio" (the .m4a,
                                             last): store, transcribe and print it
                                             (?force=1 transcribes again even if it was done before)
 POST   /api/uploads                         {"fileName":"call.m4a"}: start uploading a file (.m4a, .mp4, .mov)
 PUT    /api/uploads/:sourceId/parts/:n      ?uploadId=...: part n of the file (10 MiB, the last one shorter)
 POST   /api/uploads/:sourceId/complete      {"uploadId","parts":[{partNumber,etag}],"fileName","startedAt",
-                                            "timeZone","durationSeconds"}: create the recording
+                                            "timeZone","durationSeconds","title"}: create the recording
 DELETE /api/uploads/:sourceId               ?uploadId=...: give up an upload
 GET    /api/recordings                      list recordings
 GET    /api/recordings/:id                  one recording with its voices and transcript
                                             (?format=text: as console text, also printed)
+PATCH  /api/recordings/:id                  {"title":"Weekly sync"}: rename the call ("" clears the name)
+GET    /api/recordings/:id/audio            the whole recording (answers Range requests)
 POST   /api/recordings/:id/transcribe       transcribe a recording that is not transcribed yet (?force=1: again)
 POST   /api/recordings/:id/rebuild          relink voices from the stored transcript (no new transcription)
 GET    /api/recordings/:id/speakers/:label/sample
@@ -97,6 +101,8 @@ api.get('/recordings/:id', async (c) => {
   }
   return c.json(await recordingDetail(c.env, id));
 });
+api.patch('/recordings/:id', async (c) => c.json(await renameRecording(c.env, recordingId(c.req.param('id')), await readJson(c.req.raw))));
+api.get('/recordings/:id/audio', (c) => recordingAudio(c.env, recordingId(c.req.param('id')), c.req.raw));
 api.post('/recordings/:id/transcribe', async (c) => c.json(await transcribeStored(c.env, recordingId(c.req.param('id')), new URL(c.req.url))));
 api.post('/recordings/:id/rebuild', async (c) => c.json(await rebuildRecording(c.env, recordingId(c.req.param('id')), new URL(c.req.url))));
 api.get('/recordings/:id/speakers/:label/sample', (c) => voiceSample(c.env, recordingId(c.req.param('id')), c.req.param('label')));

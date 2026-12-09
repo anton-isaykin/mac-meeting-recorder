@@ -33,9 +33,10 @@ export function RecordingsPage() {
           <TableHeader>
             <TableRow>
               <TableHead>When</TableHead>
+              <TableHead className="w-full">Call</TableHead>
               <TableHead className="hidden sm:table-cell">App</TableHead>
               <TableHead className="hidden text-right sm:table-cell">Length</TableHead>
-              <TableHead className="w-full">People</TableHead>
+              <TableHead className="hidden md:table-cell">People</TableHead>
               <TableHead>Status</TableHead>
             </TableRow>
           </TableHeader>
@@ -57,9 +58,12 @@ export function RecordingsPage() {
                       <Time iso={r.startedAt ?? r.createdAt} fallback={r.id} />
                     </Link>
                   </TableCell>
+                  <TableCell className="max-w-0 min-w-40 truncate" title={r.title ?? undefined}>
+                    {r.title ?? <span className="text-muted-foreground">Untitled</span>}
+                  </TableCell>
                   <TableCell className="hidden sm:table-cell">{r.app}</TableCell>
                   <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(r.durationSeconds)}</TableCell>
-                  <TableCell className="max-w-0 min-w-28 truncate text-muted-foreground" title={r.error ?? r.people ?? undefined}>
+                  <TableCell className="hidden max-w-56 truncate text-muted-foreground md:table-cell" title={r.error ?? r.people ?? undefined}>
                     {r.status === 'failed' && r.error ? shortError(r.error) : r.people}
                   </TableCell>
                   <TableCell>

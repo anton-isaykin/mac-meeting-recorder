@@ -88,10 +88,10 @@ function requireStart(value: unknown, field = 'started_at'): string {
 async function upsertRecording(env: AppEnv, sourceId: string, bytes: number, metadata: Record<string, unknown>): Promise<string> {
   const startedAt = metadata.started_at as string;
   const row = await env.DB.prepare(
-    `INSERT INTO recordings (id, source_id, status, audio_bytes, file, app, started_at, duration_seconds, metadata)
-     VALUES (?1, ?2, 'uploaded', ?3, ?4, ?5, ?6, ?7, ?8)
+    `INSERT INTO recordings (id, source_id, status, audio_bytes, file, app, started_at, duration_seconds, metadata, title)
+     VALUES (?1, ?2, 'uploaded', ?3, ?4, ?5, ?6, ?7, ?8, ?9)
      ON CONFLICT (source_id) DO UPDATE SET audio_bytes = ?3, file = ?4, app = ?5, started_at = ?6,
-       duration_seconds = ?7, metadata = ?8,
+       duration_seconds = ?7, metadata = ?8, title = CASE WHEN title_edited THEN title ELSE ?9 END,
        status = CASE WHEN status IN ('transcribed', 'transcribing') THEN status ELSE 'uploaded' END,
        updated_at = CASE WHEN status = 'transcribing' THEN updated_at ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END
      RETURNING id`,
@@ -105,9 +105,54 @@ async function upsertRecording(env: AppEnv, sourceId: string, bytes: number, met
       startedAt,
       typeof metadata.duration_seconds === 'number' ? metadata.duration_seconds : null,
       JSON.stringify(metadata),
+      cleanTitle(metadata.title),
     )
     .first<{ id: string }>();
   return row!.id;
+}
+
+/** A call title as stored: trimmed, one line, at most 200 characters; null when empty. */
+export function cleanTitle(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.replace(/\s+/g, ' ').trim().slice(0, 200);
+  return text || null;
+}
+
+/** PATCH /api/recordings/:id {"title": "..."}: renames the call; an empty title clears it. */
+export async function renameRecording(env: AppEnv, id: string, body: Record<string, unknown>) {
+  await requireRecording(env, id);
+  if (typeof body.title !== 'string') throw new HttpError(400, 'Send {"title": "..."}');
+  const title = cleanTitle(body.title);
+  await env.DB.prepare(`UPDATE recordings SET title = ?, title_edited = 1 WHERE id = ?`).bind(title, id).run();
+  return { id, title };
+}
+
+/**
+ * GET /api/recordings/:id/audio: the whole recording, for the player. Answers Range requests
+ * (206), so the player can seek without downloading everything first.
+ */
+export async function recordingAudio(env: AppEnv, id: string, request: Request): Promise<Response> {
+  const recording = await requireRecording(env, id);
+  const object = await env.FILES.get(audioKey(recording.source_id), { range: request.headers });
+  if (!object) throw new HttpError(404, 'The audio is missing');
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  headers.set('etag', object.httpEtag);
+  headers.set('accept-ranges', 'bytes');
+  headers.set('cache-control', 'private, max-age=3600');
+  const name = (recording.file ?? `${recording.id}.m4a`).replace(/["\r\n\\]/g, '_');
+  headers.set('content-disposition', `inline; filename="${name}"`);
+  if (!headers.has('content-type')) headers.set('content-type', 'audio/mp4');
+  const range = object.range as { offset?: number; length?: number; suffix?: number } | undefined;
+  if (range && request.headers.has('range')) {
+    const start = range.suffix !== undefined ? object.size - range.suffix : (range.offset ?? 0);
+    const end = range.suffix !== undefined ? object.size - 1 : range.length !== undefined ? start + range.length - 1 : object.size - 1;
+    headers.set('content-range', `bytes ${start}-${end}/${object.size}`);
+    headers.set('content-length', String(end - start + 1));
+    return new Response(object.body, { status: 206, headers });
+  }
+  headers.set('content-length', String(object.size));
+  return new Response(object.body, { headers });
 }
 
 // Uploads from the browser form. A Worker takes at most 100 MB per request, and a Zoom video runs to
@@ -177,6 +222,7 @@ export async function completeUpload(env: AppEnv, sourceId: string, body: Record
     id: sourceId,
     file: fileName,
     app: str(body.app)?.slice(0, 64) ?? 'Upload',
+    title: cleanTitle(body.title),
     started_at: startedAt,
     // The zone the start time was typed in; the time itself is in UTC.
     time_zone: str(body.timeZone)?.slice(0, 64) ?? null,
@@ -263,7 +309,7 @@ export async function transcriptResult(env: AppEnv, id: string, url: URL, status
 
 export async function listRecordings(env: AppEnv) {
   const { results } = await env.DB.prepare(
-    `SELECT r.id, r.file, r.app, r.started_at AS startedAt, r.duration_seconds AS durationSeconds, r.status, r.error,
+    `SELECT r.id, r.title, r.file, r.app, r.started_at AS startedAt, r.duration_seconds AS durationSeconds, r.status, r.error,
             r.language, r.created_at AS createdAt,
             (SELECT COUNT(*) FROM recording_speakers rs WHERE rs.recording_id = r.id AND rs.match != 'minor') AS voices,
             (SELECT COUNT(*) FROM recording_speakers rs WHERE rs.recording_id = r.id AND rs.match = 'unknown') AS unknownVoices,
@@ -277,14 +323,20 @@ export async function listRecordings(env: AppEnv) {
 export async function recordingDetail(env: AppEnv, id: string) {
   const recording = await requireRecording(env, id);
   // The dialogue with a name per line, for the interface; the stored text has the same lines.
-  let dialogue: { label: string; name: string; text: string }[] = [];
+  let dialogue: { label: string; name: string; text: string; start: number }[] = [];
   const stored = await env.FILES.get(transcriptKey(recording.source_id));
   if (stored) {
     const [utterances, names] = await namedUtterances(env.DB, id, (await stored.json()) as SttResponse);
-    dialogue = utterances.map((u) => ({ label: u.label, name: names.get(u.label) ?? u.label, text: u.text }));
+    dialogue = utterances.map((u) => ({
+      label: u.label,
+      name: names.get(u.label) ?? u.label,
+      text: u.text,
+      start: Math.round(u.start * 10) / 10,
+    }));
   }
   return {
     id: recording.id,
+    title: recording.title,
     file: recording.file,
     app: recording.app,
     startedAt: recording.started_at,

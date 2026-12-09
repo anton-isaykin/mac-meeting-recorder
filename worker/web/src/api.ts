@@ -16,6 +16,7 @@ export interface Speaker {
 
 export interface RecordingSummary {
   id: string;
+  title: string | null;
   file: string | null;
   app: string | null;
   startedAt: string | null;
@@ -31,6 +32,7 @@ export interface RecordingSummary {
 
 export interface RecordingDetail {
   id: string;
+  title: string | null;
   file: string | null;
   app: string | null;
   startedAt: string | null;
@@ -39,7 +41,8 @@ export interface RecordingDetail {
   error: string | null;
   language: string | null;
   transcript: string | null;
-  dialogue: { label: string; name: string; text: string }[];
+  /** Turns of the dialogue; `start` is in seconds from the beginning of the recording. */
+  dialogue: { label: string; name: string; text: string; start: number }[];
   speakers: Speaker[];
   minSpeechSeconds: number;
 }
@@ -131,9 +134,12 @@ export const api = {
   linkProfile: (voiceId: string, ref: PersonRef) => call('PUT', `/profiles/${encodeURIComponent(voiceId)}`, ref),
   deleteProfile: (voiceId: string) => call('DELETE', `/profiles/${encodeURIComponent(voiceId)}`),
   renamePerson: (id: string, name: string) => call('PATCH', `/people/${id}`, { name }),
+  rename: (id: string, title: string) => call<{ id: string; title: string | null }>('PATCH', `/recordings/${encodeURIComponent(id)}`, { title }),
   transcribe: (id: string) => call<{ id: string; status: string }>('POST', `/recordings/${encodeURIComponent(id)}/transcribe`),
   mergePerson: (id: string, into: string) => call('POST', `/people/${id}/merge`, { into }),
 };
+
+export const audioUrl = (recordingId: string) => `/api/recordings/${encodeURIComponent(recordingId)}/audio`;
 
 export const sampleUrl = (recordingId: string, label: string) =>
   `/api/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}/sample`;
@@ -144,6 +150,8 @@ export interface UploadDetails {
   timeZone: string;
   durationSeconds: number | null;
   app: string;
+  /** The call's name, if typed. */
+  title: string;
 }
 
 /**

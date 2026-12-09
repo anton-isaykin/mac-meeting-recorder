@@ -39,7 +39,7 @@ make install
 ```
 
 This builds the app, signs it, copies it to `~/Applications/MeetingRecorder.app`, registers
-it as a login agent and starts it. On the first start macOS asks for three permissions —
+it as a login agent and starts it. On the first start macOS asks for four permissions —
 allow all of them:
 
 | Permission | Why |
@@ -47,6 +47,7 @@ allow all of them:
 | Microphone | records your voice |
 | System Audio Recording Only | records the other participants (no Screen Recording permission needed) |
 | Notifications | "Recording started / saved" banners (optional) |
+| Accessibility | reads the name of the call from the call app's window (optional): Zoom's meeting topic, a Google Meet tab's title, a Teams meeting or a Slack huddle. Turn it on in System Settings › Privacy & Security › Accessibility, or from the menu: Permissions › Call Titles |
 
 macOS also shows "Background item added" — that is the login agent. If you turn it off in
 System Settings › General › Login Items, the app will not start at login.

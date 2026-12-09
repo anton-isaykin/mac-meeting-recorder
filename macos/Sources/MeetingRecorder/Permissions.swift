@@ -60,11 +60,25 @@ enum Permissions {
         }
     }
 
+    // MARK: Accessibility
+    // Lets the app read the call's name from the call app's windows (CallTitle).
+
+    static var accessibility: PermissionState { CallTitle.isTrusted ? .granted : .denied }
+
+    static func openAccessibilitySettings() {
+        open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+    }
+
     /// Asks for whatever has not been decided yet (prompts appear once). Runs off the main thread.
     static func requestMissing() {
         DispatchQueue.global(qos: .utility).async {
             if microphone == .notDetermined { requestMicrophone() }
             if systemAudio == .notDetermined { requestSystemAudio() }
+        }
+        // Accessibility has no "not asked yet" state: prompt once, then the menu leads to Settings.
+        if !CallTitle.isTrusted, !UserDefaults.standard.bool(forKey: "askedForAccessibility") {
+            UserDefaults.standard.set(true, forKey: "askedForAccessibility")
+            CallTitle.requestTrust()
         }
     }
 

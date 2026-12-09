@@ -28,6 +28,7 @@ export function UploadPage() {
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
   const [zone, setZone] = useState(DEFAULT_ZONE);
+  const [title, setTitle] = useState('');
   // Until the date or time is typed, they show the guess from the file in whatever zone is picked.
   const [typed, setTyped] = useState(false);
   const [sending, setSending] = useState<number | null>(null);
@@ -90,6 +91,7 @@ export function UploadPage() {
           timeZone: zone,
           durationSeconds: length,
           app: /^GMT\d{8}-\d{6}|zoom/i.test(file.name) ? 'Zoom' : 'Upload',
+          title,
         },
         setSending,
         controller.signal,
@@ -149,6 +151,20 @@ export function UploadPage() {
             />
           </label>
           {fileError && <p className="mt-1.5 text-sm text-destructive">{fileError}</p>}
+        </div>
+
+        <div>
+          <label htmlFor="title" className={fieldLabel}>
+            Name of the call <span className="font-normal text-muted-foreground">(optional)</span>
+          </label>
+          <Input
+            id="title"
+            value={title}
+            maxLength={200}
+            placeholder="Weekly sync"
+            onChange={(e) => setTitle(e.target.value)}
+            disabled={sending !== null}
+          />
         </div>
 
         <fieldset disabled={sending !== null}>

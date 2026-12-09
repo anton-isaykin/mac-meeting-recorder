@@ -25,6 +25,8 @@ struct SessionInfo: Codable {
     var micReleasedAt: Date?
     /// The user chose Stop and Save: keep the recording even if it is shorter than the minimum.
     var savedByUser: Bool?
+    /// The name of the call as the call app shows it (Zoom's meeting topic, a Meet tab's title).
+    var title: String?
     var events: [Event] = []
 
     static let fileName = "session.json"
@@ -114,6 +116,12 @@ final class RecordingSession {
     private var silenceRestartDelay: TimeInterval = 20
 
     private let saveQueue = DispatchQueue(label: "dev.local.MeetingRecorder.session.save", qos: .utility)
+    // The call's title is read from the call app's windows (Accessibility) every 10 s while the call
+    // holds the microphone. Main thread; the reads run on `titleQueue`, as the other app may be slow.
+    private let titleQueue = DispatchQueue(label: "dev.local.MeetingRecorder.session.title", qos: .utility)
+    private var lastTitleCheck = Date.distantPast
+    private var titleReading = false
+    private var titleProblemNoted = false
     private var observers: [NSObjectProtocol] = []  // main thread
 
     init(root: URL, trigger: MicUser?, manual: Bool) throws {
@@ -170,6 +178,42 @@ final class RecordingSession {
         locked { pendingCalls = calls }
         scheduleMic()
         scheduleSystem(rebuild: false)
+        if !calls.isEmpty, Date().timeIntervalSince(lastTitleCheck) >= 10 {
+            var ids: [String] = []
+            for id in calls.map(\.preferredBundleID) where !ids.contains(id) { ids.append(id) }
+            readTitle(bundleIDs: ids)
+        }
+    }
+
+    /// The call's name, once found.
+    var title: String? { locked { info.title } }
+
+    private func readTitle(bundleIDs: [String]) {
+        guard !titleReading else { return }
+        titleReading = true
+        lastTitleCheck = Date()
+        titleQueue.async {
+            var seen: [String] = []
+            var found: String?
+            for id in bundleIDs where found == nil { found = CallTitle.read(bundleID: id, seen: &seen) }
+            let trusted = CallTitle.isTrusted
+            DispatchQueue.main.async {
+                self.titleReading = false
+                guard !self.isStopped else { return }
+                if let found {
+                    if found != self.title {
+                        self.mutateInfo { $0.title = found }
+                        self.addEvent("call title: \(found)")
+                    }
+                } else if self.title == nil, !self.titleProblemNoted {
+                    // Once per recording, so the log shows what the windows were called.
+                    self.titleProblemNoted = true
+                    self.addEvent(trusted
+                        ? "no call title found yet; windows: \(seen.isEmpty ? "none" : seen.joined(separator: " | "))"
+                        : "call title not read: the Accessibility permission is off")
+                }
+            }
+        }
     }
 
     func micReleased(at date: Date) {

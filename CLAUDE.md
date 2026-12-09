@@ -38,6 +38,10 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
     time: gaps are padded with silence, overlaps dropped, with a 40 ms tolerance.
   - `Finalizer.swift`: raw tracks become a stereo AAC `.m4a` plus a `.json` sidecar. It trims after the
     mic release, discards calls shorter than the minimum, and parks a session in `.failed` after 3 crashed attempts.
+  - `CallTitle.swift`: the call's name from the call app's windows through the Accessibility API (Zoom: the
+    leftmost button of the "Zoom Meeting" window's top bar, its window title being generic; Meet: "Meet - <name>"
+    tab titles; Teams, Slack huddles). `RecordingSession` reads it every 10 s while the call holds the mic, on its
+    own queue (AX calls are IPC with a 1 s timeout), and it goes into the sidecar as `title`.
   - `Permissions.swift`: mic (AVCaptureDevice), system audio (private TCC `kTCCServiceAudioCapture`
     via dlopen), notifications.
   - `Support.swift`: disk space, flock single instance, main-thread watchdog, Core Audio device-change
@@ -78,6 +82,8 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   (recordings), `per` (people), `voi` (voice profiles registered here; older or website-made profiles keep
   their ElevenLabs speaker ids). A recording keeps the app's own id as `source_id`: uploads are matched by it
   and the R2 files are named after it (`audio/<source_id>.m4a`, `levels/…`, `transcripts/…`).
+- Recordings have a `title` (the call's name: from the app, the upload form, or edited in the interface; an edited
+  one survives a re-upload, `title_edited`). `GET /api/recordings/:id/audio` serves the whole file with Range support.
 - `src/recordings.ts`: upload (the app's `POST /recording`, and the browser form's R2 multipart upload under
   `/api/uploads`, `.m4a`/`.mp4`/`.mov` only), transcription, reading recordings. Every recording must carry when the
   call started (`started_at`, ISO 8601 with a zone; `src/time.ts`); it is stored in UTC. The app fills it from the

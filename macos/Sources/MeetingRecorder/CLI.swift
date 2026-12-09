@@ -91,6 +91,7 @@ enum CLI {
         print("Default output:  \(deviceLine(CA.defaultOutputDevice()))")
         print("Microphone permission (of this binary's responsible app): \(Permissions.microphone.label)")
         print("System audio permission (same): \(Permissions.systemAudio.label)")
+        print("Accessibility, for call titles (same): \(Permissions.accessibility.label)")
         print("Login agent: \(LaunchAgent.statusDescription)")
         print("Recordings folder: \(config.recordingsURL.path)")
         print("")

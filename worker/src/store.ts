@@ -16,6 +16,8 @@ export interface RecordingRow {
   source_id: string;
   file: string | null;
   app: string | null;
+  /** The call's name ("Weekly sync"). */
+  title: string | null;
   started_at: string | null;
   duration_seconds: number | null;
   audio_bytes: number | null;
@@ -297,7 +299,7 @@ export async function renderRecording(db: D1Database, recording: RecordingRow, o
     .filter(Boolean)
     .join(' · ');
 
-  const lines = [`━━━ ${title} ━━━`, `Recording ${recording.id}`, 'Voices:'];
+  const lines = [`━━━ ${title} ━━━`, ...(recording.title ? [recording.title] : []), `Recording ${recording.id}`, 'Voices:'];
   for (const s of speakers) {
     const id = s.personId !== null ? ` (${s.personId})` : '';
     const share = s.micShare !== null ? `, ${Math.round(s.micShare * 100)}% on the mic` : '';

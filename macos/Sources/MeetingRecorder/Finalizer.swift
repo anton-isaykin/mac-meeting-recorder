@@ -12,6 +12,8 @@ struct RecordingMetadata: Codable {
     var id: String
     var file: String
     var app: String
+    /// The call's name as the call app showed it, if it could be read.
+    var title: String?
     var apps: [String]
     var bundleIds: [String]
     var startedAt: Date
@@ -103,6 +105,7 @@ enum Finalizer {
             id: info.id,
             file: output.lastPathComponent,
             app: info.triggerApp ?? info.apps.first ?? (info.manual ? "Manual" : "Unknown"),
+            title: info.title,
             apps: info.apps,
             bundleIds: info.bundleIDs,
             startedAt: info.startedAt,

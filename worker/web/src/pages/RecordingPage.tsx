@@ -1,11 +1,12 @@
-import { Check, Copy } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Check, Copy, Pencil } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { CHANGED, api, isTranscribingHere, sampleUrl, startTranscription } from '@/api';
+import { CHANGED, api, audioUrl, isTranscribingHere, sampleUrl, startTranscription } from '@/api';
 import type { Person, RecordingDetail, Speaker } from '@/api';
 import { ErrorNote, Muted, Notice, PageTitle, PlayButton, Section, Time } from '@/components/common';
 import { PersonPicker } from '@/components/PersonPicker';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { MATCH_HINTS, MATCH_LABELS, duration, shortError, whenAbsolute } from '@/lib/format';
 import { useData } from '@/lib/useData';
@@ -26,6 +27,13 @@ export function RecordingPage() {
   const people = useData(api.people);
   const [note, setNote] = useState<string | null>(null);
   const data = recording.data;
+  const player = useRef<HTMLAudioElement>(null);
+  const seek = (seconds: number) => {
+    const audio = player.current;
+    if (!audio) return;
+    audio.currentTime = Math.max(0, seconds - 0.5);
+    void audio.play().catch(() => {});
+  };
 
   return (
     <>
@@ -39,17 +47,25 @@ export function RecordingPage() {
       {data && (
         <>
           <PageTitle
-            title={<Time iso={data.startedAt} fallback={data.id} absolute />}
-            tabTitle={whenAbsolute(data.startedAt, data.id)}
-            subtitle={[data.app, duration(data.durationSeconds), data.language?.toUpperCase(), data.status === 'transcribed' ? null : data.status]
-              .filter(Boolean)
-              .join(' · ')}
+            title={<TitleEditor recording={data} onSaved={recording.reload} />}
+            tabTitle={data.title ?? whenAbsolute(data.startedAt, data.id)}
+            subtitle={
+              <>
+                <Time iso={data.startedAt} fallback={data.id} absolute />
+                {[data.app, duration(data.durationSeconds), data.language?.toUpperCase(), data.status === 'transcribed' ? null : data.status]
+                  .filter(Boolean)
+                  .map((part) => ` · ${part}`)
+                  .join('')}
+              </>
+            }
           >
             {data.transcript && <CopyButton text={data.transcript} />}
           </PageTitle>
           <ErrorNote error={data.error} />
           <TranscriptionState recording={data} />
           <Notice text={note} onClose={() => setNote(null)} />
+          {/* The whole call; the times in the transcript jump to their place. */}
+          <audio ref={player} controls preload="metadata" src={audioUrl(data.id)} className="mb-7 h-10 w-full" aria-label="The whole recording" />
           <Voices
             recording={data}
             people={people.data ?? []}
@@ -60,11 +76,83 @@ export function RecordingPage() {
             }}
           />
           <Section title="Transcript">
-            <Dialogue recording={data} />
+            <Dialogue recording={data} onSeek={seek} />
           </Section>
         </>
       )}
     </>
+  );
+}
+
+/** The call's name as the page heading; the pencil turns it into a field (Enter saves, Escape cancels). */
+function TitleEditor({ recording, onSaved }: { recording: RecordingDetail; onSaved: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!editing) {
+    return (
+      <span className="group inline-flex items-center gap-2">
+        {recording.title ?? <span className="text-muted-foreground">Untitled call</span>}
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          onClick={() => {
+            setValue(recording.title ?? '');
+            setError(null);
+            setEditing(true);
+          }}
+          title="Rename the call"
+          aria-label="Rename the call"
+          className="text-muted-foreground"
+        >
+          <Pencil />
+        </Button>
+      </span>
+    );
+  }
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.rename(recording.id, value);
+      setEditing(false);
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <form
+      className="flex flex-wrap items-center gap-2 text-base font-normal"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <Input
+        autoFocus
+        value={value}
+        maxLength={200}
+        placeholder="Name of the call"
+        aria-label="Name of the call"
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => e.key === 'Escape' && setEditing(false)}
+        className="w-[min(32rem,80vw)]"
+        disabled={saving}
+      />
+      <Button type="submit" size="sm" disabled={saving}>
+        Save
+      </Button>
+      <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)} disabled={saving}>
+        Cancel
+      </Button>
+      {error && <span className="w-full text-sm text-destructive">{shortError(error)}</span>}
+    </form>
   );
 }
 
@@ -204,7 +292,7 @@ export function AddToElevenLabs({ tooShort, onAdd }: { tooShort: boolean; onAdd:
   );
 }
 
-function Dialogue({ recording }: { recording: RecordingDetail }) {
+function Dialogue({ recording, onSeek }: { recording: RecordingDetail; onSeek: (seconds: number) => void }) {
   if (recording.dialogue.length === 0) {
     return <Muted>{recording.transcript === null ? 'Not transcribed yet.' : 'No speech recognized.'}</Muted>;
   }
@@ -214,6 +302,16 @@ function Dialogue({ recording }: { recording: RecordingDetail }) {
       <TableBody>
         {recording.dialogue.map((line, i) => (
           <TableRow key={i} className="border-0 hover:bg-transparent">
+            <TableCell className="h-auto w-0 py-1 pr-3 pl-0 align-top">
+              <button
+                type="button"
+                onClick={() => onSeek(line.start)}
+                className="rounded-sm text-xs text-muted-foreground tabular-nums outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                title="Play from here"
+              >
+                {duration(line.start)}
+              </button>
+            </TableCell>
             <TableCell
               className={cn('h-auto w-0 py-1 pr-4 pl-0 align-top font-medium', unknown.has(line.label) && 'text-muted-foreground')}
             >

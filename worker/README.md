@@ -64,9 +64,11 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | Request | What it does |
 |---|---|
 | `GET /` | list of endpoints (in a browser: the interface) |
-| `POST /recording` | `multipart/form-data` with, in this order, `metadata` (the JSON sidecar; its `id` is the app's id for the recording, see Ids below; `started_at`, when the call started as ISO 8601 with its zone, is required), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
+| `POST /recording` | `multipart/form-data` with, in this order, `metadata` (the JSON sidecar; its `id` is the app's id for the recording, see Ids below; `started_at`, when the call started as ISO 8601 with its zone, is required; `title`, the call's name, is optional), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
 | `GET /api/recordings` | all recordings with their status |
 | `GET /api/recordings/:id` | one recording: details, voices, transcript; `?format=text` for console text (also printed) |
+| `PATCH /api/recordings/:id` | `{"title": "Weekly sync"}`: renames the call (`""` clears the name). A name set here is kept when the app uploads the recording again |
+| `GET /api/recordings/:id/audio` | the whole recording, for the player on the recording page; answers `Range` requests (206) so it can seek |
 | `POST /api/recordings/:id/transcribe` | transcribes a recording that is not transcribed yet (an upload from the form, or one that failed); `?force=1` again |
 | `POST /api/uploads` | `{"fileName": "call.m4a"}` (`.m4a`, `.mp4` or `.mov`): starts an upload from the browser; answers `sourceId`, `uploadId`, `partBytes` |
 | `PUT /api/uploads/:sourceId/parts/:n?uploadId=…` | part `n` of the file (`partBytes` long, the last one shorter): a request may carry at most 100 MB, so the file goes into an R2 multipart upload |
