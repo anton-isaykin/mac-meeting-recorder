@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dayOrMoment, speakerTurns } from '../src/mcp.ts';
+import { callLength, dayOrMoment, speakerTurns } from '../src/mcp.ts';
 
 test('a date filter is a calendar day or a moment with its zone', () => {
   assert.deepEqual(dayOrMoment('2026-12-07', 'from'), { day: '2026-12-07' });
@@ -30,4 +30,10 @@ test('turns of the same name are joined', () => {
       { name: 'Anna', text: 'Good.' },
     ],
   );
+});
+
+test('a call length reads in seconds, minutes or hours', () => {
+  assert.equal(callLength(44.6), '45 s');
+  assert.equal(callLength(2832), '47 min');
+  assert.equal(callLength(3900), '1 h 05 min');
 });

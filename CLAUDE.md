@@ -103,6 +103,14 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   (recordings), `per` (people), `voi` (voice profiles registered here; older or website-made profiles keep
   their ElevenLabs speaker ids). A recording keeps the app's own id (the call's start in UTC, `20261207T213452Z`) as `source_id`: uploads are
   matched by it. A browser upload has none; it gets its `rec_` id when the upload starts.
+- MCP server (`src/mcp.ts`): `/mcp`, read-only tools `list_calls` (filters: day or moment, person, app, title),
+  `list_people`, `get_transcript` (plain `Name: words` turns, no timings). Stateless Streamable HTTP, JSON answers only;
+  both protocol eras (`initialize` up to 2025-11-25, and 2026-07-28 with `server/discover`). Access (`src/oauth.ts`):
+  OAuth 2.1 from `@cloudflare/workers-oauth-provider`, which wraps the whole worker (the Hono app is its default
+  handler) and keeps clients, grants and tokens in KV `OAUTH_KV` (namespace `mac-meeting-recorder-oauth`); its consent
+  page `/oauth/authorize` sits behind the Google sign-in; `INGEST_TOKEN` also works at `/mcp`. The interface's MCP tab is
+  `/connect` (not `/mcp`, which is the server). `compatibility_flags: global_fetch_strictly_public` is for its client
+  metadata fetches.
 - Recordings have a `title` (the call's name: from the app, the upload form, or edited in the interface; an edited
   one survives a re-upload, `title_edited`). `GET /api/recordings/:id/audio` serves the whole file with Range support. `src/deletion.ts` deletes
   recordings (rows and R2 files) and people (with their library profiles). A profile's registered sample is kept in

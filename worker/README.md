@@ -8,8 +8,10 @@ library, so the next call recognizes them. The worker is a [Hono](https://hono.d
 interface (`web/`) is a small React app with [shadcn/ui](https://ui.shadcn.com) components, built
 by Vite into `dist/web` and served as Workers static assets. It is deployed as `mac-meeting-recorder` on the Cloudflare account
 `37863d8a0916ceea23ac3152e73b3ce6`, served only at `https://mr.isaykin.com` (no `*.workers.dev`
-address, no preview URLs), with the D1 database `meeting-recordings` and the R2 bucket
-`meeting-recorder`. It also runs locally with `wrangler dev`.
+address, no preview URLs), with the D1 database `meeting-recordings`, the R2 bucket
+`meeting-recorder` and the KV namespace `mac-meeting-recorder-oauth` (the MCP server's OAuth
+records). It also runs locally with `wrangler dev`. At `/mcp` it is an MCP server, so Claude,
+ChatGPT and other MCP clients can read the calls and their transcripts.
 
 ## Access
 
@@ -21,7 +23,7 @@ Nothing is open. Every request needs one of:
   once an hour). A browser that is not signed in is sent to Google; `/auth/logout` signs out.
 
 The worker runs first for every path (`assets.run_worker_first`), so even the interface's files
-are only served after this check.
+are only served after this check. The MCP server (`/mcp`) has its own check, below.
 
 The Google OAuth client (type "Web application") needs these **Authorized redirect URIs**:
 `https://mr.isaykin.com/auth/callback` and, for `wrangler dev`, `http://localhost:8787/auth/callback`
@@ -56,6 +58,8 @@ them (the tooltip has the full date and zone).
   belongs to: reassign a profile (one made on the ElevenLabs website, say), or delete one. The
   header shows how many unknown voices wait.
 - **People**: everyone, with their ElevenLabs profile ids; rename, merge.
+- **MCP** (`/connect`): the MCP server's address and how to connect Claude, Claude Code and ChatGPT
+  to it (see MCP server below).
 
 The favicon and the header show the app's menu bar cassette (`public/favicon.svg`).
 
@@ -90,6 +94,33 @@ app does.
 
 Errors come back as `{"error": "..."}`. The app treats 400, 413 and 422 as final (the recording
 cannot be transcribed) and retries everything else.
+
+## MCP server
+
+`https://mr.isaykin.com/mcp` is a read-only [MCP](https://modelcontextprotocol.io) server over
+Streamable HTTP (`src/mcp.ts`). The **MCP** tab of the interface (`/connect`) says how to connect
+Claude, Claude Code and ChatGPT to it. Tools:
+
+| Tool | What it answers |
+|---|---|
+| `list_calls` | calls, newest first: id, title, start (the clock where the call was recorded), app, length, who spoke, transcript state. Filters: `from`/`to` (a day `YYYY-MM-DD` on that clock, or a moment with its zone), `person` (a name or part of it, a `per_` id, or `me`), `app`, `title`, plus `limit`/`offset` |
+| `list_people` | everyone heard in a call: id, name, number of calls, the last one |
+| `get_transcript` | one call as plain text: a short header, then `Name: words` per turn, without timings |
+
+It is stateless: every POST is answered with JSON, no sessions, no server-sent events. It speaks
+both eras of the protocol: clients that open with `initialize` (2025-11-25 and older) and clients
+of 2026-07-28 (`server/discover`, the version in every request).
+
+Clients get in with OAuth 2.1 (`src/oauth.ts`, on
+[`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider), its
+records in KV `OAUTH_KV`). A client registers itself (`POST /oauth/register`, or a Client ID
+Metadata Document, as ChatGPT does) and sends the user to `/oauth/authorize`, which needs the same
+Google sign-in as the interface and shows what the client asks for; on Allow it gets a token for
+`/mcp` alone (scope `recordings:read`). A token lasts an hour and is refreshed; the grant ends after
+30 days unused, or as soon as its email is taken off `ALLOWED_EMAILS`. The approval is remembered
+for 30 days, so connecting the same client again skips the page. `Authorization: Bearer
+<INGEST_TOKEN>` works at `/mcp` too, for clients with a fixed header. Discovery:
+`/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`.
 
 ## How voices become people
 
@@ -239,7 +270,7 @@ the same names (`npm run secrets` uploads `.dev.vars`):
 ## Develop
 
 ```bash
-npm test            # unit tests: dialogue logic, .m4a cutting, sessions (node --test)
+npm test            # unit tests: dialogue logic, .m4a cutting, sessions, MCP filters (node --test)
 npm run typecheck   # regenerates worker-configuration.d.ts, then tsc for the worker and web/
 npm run build       # builds the interface into dist/web
 ```

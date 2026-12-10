@@ -13,7 +13,6 @@ import { allowedEmails } from './auth.ts';
 import { HttpError } from './http.ts';
 import type { AppEnv } from './http.ts';
 import { isId } from './ids.ts';
-import { formatTimestamp } from './dialogue.ts';
 import { listPeople } from './people.ts';
 import { dialogueOf, getRecording, nameKey, speakersOf, storedWords } from './store.ts';
 import { callStart, localStart } from './time.ts';
@@ -278,7 +277,7 @@ async function listCalls(env: AppEnv, args: Json): Promise<string> {
       title: r.title,
       startedAt: localStart(r.started_at, r.utc_offset_minutes),
       app: r.app,
-      duration: r.duration_seconds === null ? null : formatTimestamp(r.duration_seconds),
+      duration: r.duration_seconds === null ? null : callLength(r.duration_seconds),
       people: [...new Set(voices.filter((v) => v.name !== null).map((v) => v.name!))],
       ...(unknown ? { unknownVoices: unknown } : {}),
       transcript: TRANSCRIPT_STATES[r.status] ?? r.status,
@@ -340,7 +339,7 @@ async function getTranscript(env: AppEnv, args: Json): Promise<string> {
   const facts = [
     `${start.slice(0, 10)} ${start.slice(11, 16)} (UTC${start.slice(19)})`,
     recording.app,
-    recording.duration_seconds === null ? null : formatTimestamp(recording.duration_seconds),
+    recording.duration_seconds === null ? null : callLength(recording.duration_seconds),
   ].filter(Boolean);
   const header = [recording.title ?? 'Untitled call', facts.join(' · ')];
 
@@ -371,6 +370,13 @@ export function speakerTurns(turns: { name: string; text: string }[]): { name: s
     else out.push({ name: turn.name, text: turn.text });
   }
   return out;
+}
+
+/** How long a call was, for reading: "45 s", "47 min", "1 h 05 min". */
+export function callLength(seconds: number): string {
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`;
 }
 
 /** A date filter: a calendar day ("2026-12-07") or a moment with its zone, as UTC. */
