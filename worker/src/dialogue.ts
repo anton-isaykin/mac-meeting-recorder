@@ -368,3 +368,86 @@ export function parseLevels(value: unknown): Levels | null {
   if (!isNumbers(v.mic) || !isNumbers(v.system)) return null;
   return { windowMs: v.windowMs, mic: v.mic, system: v.system };
 }
+
+/**
+ * A recording longer than this is transcribed in pieces: ElevenLabs gives up on a request after
+ * about two minutes, which is what some two hours of audio take it.
+ */
+export const PIECE_SECONDS = 90 * 60;
+/** A piece ends at the quietest moment this close to `PIECE_SECONDS`, on either side. */
+export const PIECE_CUT_WINDOW_SECONDS = 5 * 60;
+/** The quietest moment is the middle of the quietest stretch of this length. */
+const QUIET_STRETCH_SECONDS = 1;
+
+/**
+ * The middle of the quietest stretch between `from` and `to` seconds. `loudness` has one value per
+ * `step` seconds from the start of the recording: decibels, or anything else that grows with sound.
+ */
+export function quietestMoment(loudness: ArrayLike<number>, step: number, from: number, to: number): number {
+  const first = Math.max(0, Math.floor(from / step));
+  const last = Math.min(loudness.length, Math.ceil(to / step));
+  const width = Math.max(1, Math.round(QUIET_STRETCH_SECONDS / step));
+  if (last - first <= width) return (from + to) / 2;
+  let sum = 0;
+  for (let i = first; i < first + width; i++) sum += loudness[i];
+  let best = sum;
+  let bestAt = first;
+  for (let i = first + 1; i + width <= last; i++) {
+    sum += loudness[i + width - 1] - loudness[i - 1];
+    if (sum < best) {
+      best = sum;
+      bestAt = i;
+    }
+  }
+  return (bestAt + width / 2) * step;
+}
+
+/**
+ * The pieces a recording of `duration` seconds is transcribed in, as [start, end): each about
+ * `PIECE_SECONDS` long and ending where `quietest(from, to)` says, the last one taking what is left.
+ * A recording that fits in one request is one piece.
+ */
+export function planPieces(duration: number, quietest: (from: number, to: number) => number): [number, number][] {
+  const pieces: [number, number][] = [];
+  let start = 0;
+  while (duration - start > PIECE_SECONDS + PIECE_CUT_WINDOW_SECONDS) {
+    const from = start + PIECE_SECONDS - PIECE_CUT_WINDOW_SECONDS;
+    const to = start + PIECE_SECONDS + PIECE_CUT_WINDOW_SECONDS;
+    const cut = Math.min(to, Math.max(from, quietest(from, to)));
+    pieces.push([start, cut]);
+    start = cut;
+  }
+  pieces.push([start, duration]);
+  return pieces;
+}
+
+/**
+ * One transcript out of the transcripts of a recording's pieces, each starting at `start` seconds.
+ * ElevenLabs numbers the voices it does not know anew in every piece, so `speaker_0` of one piece
+ * and of the next are not the same voice: they get numbers of their own. A voice from the speaker
+ * library has the same id in every piece.
+ */
+export function joinPieces(pieces: { start: number; stt: SttResponse }[]): SttResponse {
+  const words: SttWord[] = [];
+  let voices = 0;
+  for (const { start, stt } of pieces) {
+    const labels = new Map<string, string>();
+    const relabel = (label: string | null | undefined): string | null | undefined => {
+      if (!label || !isAnonymousLabel(label)) return label;
+      if (!labels.has(label)) labels.set(label, `speaker_${voices++}`);
+      return labels.get(label);
+    };
+    const last = words[words.length - 1];
+    if (last && last.type !== 'spacing') words.push({ text: ' ', type: 'spacing', start, end: start, speaker_id: last.speaker_id });
+    for (const word of stt.words) {
+      words.push({
+        ...word,
+        start: word.start == null ? word.start : word.start + start,
+        end: word.end == null ? word.end : word.end + start,
+        speaker_id: relabel(word.speaker_id),
+      });
+    }
+  }
+  const seconds = pieces.reduce((sum, p) => sum + (p.stt.audio_duration_secs ?? 0), 0);
+  return { language_code: pieces[0]?.stt.language_code, words, audio_duration_secs: seconds || null };
+}

@@ -1,10 +1,11 @@
 // Recordings: the upload (the same for the app and the browser), the transcription, and reading them back.
-import { SAMPLE_MIN_SPEECH_SECONDS, parseLevels } from './dialogue.ts';
+import { SAMPLE_MIN_SPEECH_SECONDS, formatTimestamp, joinPieces, parseLevels, planPieces, quietestMoment } from './dialogue.ts';
 import type { Levels, SttResponse } from './dialogue.ts';
 import { SttError, listLibrary, transcribe } from './elevenlabs.ts';
-import { HttpError, SOURCE_ID_PATTERN, audioKey, levelsKey, parseJsonObject, str } from './http.ts';
+import { HttpError, SOURCE_ID_PATTERN, audioKey, levelsKey, piecesPrefix, str } from './http.ts';
+import { adtsChunks, adtsLength, framesBetween, readAacTrack } from './mp4.ts';
+import type { AacTrack } from './mp4.ts';
 import type { AppEnv } from './http.ts';
-import { signedAudioPath } from './auth.ts';
 import { isId, newId } from './ids.ts';
 import { callStart, localStart } from './time.ts';
 import { dialogueOf, getRecording, renderRecording, saveTranscript, speakersOf, storedWords } from './store.ts';
@@ -229,7 +230,7 @@ export async function transcribeRecording(env: AppEnv, id: string, url: URL): Pr
   }
   if (!(await env.FILES.head(audioKey(id)))) throw new HttpError(404, 'The audio is missing; upload it again');
   await setStatus(env, id, 'transcribing', null);
-  await env.TRANSCRIBE.create({ params: { id, origin: url.origin } });
+  await env.TRANSCRIBE.create({ params: { id } });
   return { id, status: 'transcribing' };
 }
 
@@ -237,27 +238,79 @@ export async function transcribeRecording(env: AppEnv, id: string, url: URL): Pr
  * One attempt to transcribe a recording, run by `TranscribeWorkflow`. Throws when it fails; an
  * `SttError` that is `permanent` will fail again the same way.
  */
-export async function transcribeNow(env: AppEnv, id: string, origin: string): Promise<void> {
-  const audio = await env.FILES.get(audioKey(id));
-  if (!audio) throw new SttError('The audio is missing; upload it again', true);
+export async function transcribeNow(env: AppEnv, id: string): Promise<void> {
+  const key = audioKey(id);
+  const head = await env.FILES.head(key);
+  if (!head) throw new SttError('The audio is missing; upload it again', true);
   const levels = await storedLevels(env, id);
   // Says the transcription is alive: one marked as running long after this is taken for abandoned.
   await setStatus(env, id, 'transcribing', null);
   const started = Date.now();
   const model = env.STT_MODEL.trim() || 'scribe_v3';
-  console.log(`Transcribing ${id} (${(audio.size / 1_048_576).toFixed(1)} MB) with ElevenLabs ${model}...`);
-  const type = audio.httpMetadata?.contentType;
-  // ElevenLabs takes the audio by a link that works for an hour; a worker on this Mac sends the file.
-  const link = origin.startsWith('https://') && env.SESSION_SECRET
-    ? origin + (await signedAudioPath(id, env.SESSION_SECRET, Date.now() + 60 * 60 * 1000))
-    : null;
-  if (link) await audio.body.cancel();
-  const { stt, costUsd } = await transcribe(env, link ?? audio, `${id}.${audioExtension(type)}`, type);
-  const cost = costUsd === null ? 'cost unknown' : `$${costUsd.toFixed(4)}`;
-  console.log(`Transcribed ${id} in ${Math.round((Date.now() - started) / 1000)} s (${cost})`);
-  // Kept before anything else can fail: the money is spent either way.
-  if (costUsd !== null) await addTranscriptionCost(env, id, costUsd);
+  const megabytes = (head.size / 1_048_576).toFixed(1);
+  const type = head.httpMetadata?.contentType;
+
+  const read = async (offset: number, length: number): Promise<Uint8Array> => {
+    const object = await env.FILES.get(key, { range: { offset, length } });
+    if (!object) throw new SttError('The audio is missing; upload it again', true);
+    return new Uint8Array(await object.arrayBuffer());
+  };
+  // A file whose audio is not AAC cannot be cut here: it goes whole, whatever its length.
+  const track = await readAacTrack(read, head.size).catch(() => null);
+  const pieces = track ? planPieces(track.times[track.times.length - 1], quietestIn(track, levels)) : [];
+
+  let stt: SttResponse;
+  if (!track || pieces.length < 2) {
+    console.log(`Transcribing ${id} (${megabytes} MB) with ElevenLabs ${model}...`);
+    const audio = await env.FILES.get(key);
+    if (!audio) throw new SttError('The audio is missing; upload it again', true);
+    const answer = await transcribe(env, audio, `${id}.${audioExtension(type)}`, type);
+    // Kept before anything else can fail: the money is spent either way.
+    if (answer.costUsd !== null) await addTranscriptionCost(env, id, answer.costUsd);
+    stt = answer.stt;
+  } else {
+    console.log(`Transcribing ${id} (${megabytes} MB) with ElevenLabs ${model} in ${pieces.length} pieces, cut at ${pieces.slice(1).map(([at]) => formatTimestamp(at)).join(', ')}...`);
+    const done: { start: number; stt: SttResponse }[] = [];
+    for (const [from, to] of pieces) {
+      // A piece transcribed by an earlier attempt that failed later is not paid for twice.
+      const pieceKey = `${piecesPrefix(id)}${Math.round(from * 1000)}-${Math.round(to * 1000)}.json`;
+      let piece = (await (await env.FILES.get(pieceKey))?.json<SttResponse>()) ?? null;
+      if (!piece) {
+        const [first, end] = framesBetween(track, from, to);
+        const chunks = adtsChunks(read, track, first, end);
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const next = await chunks.next();
+            if (next.done) controller.close();
+            else controller.enqueue(next.value);
+          },
+        });
+        const answer = await transcribe(env, { size: adtsLength(track, first, end), body }, `${id}-${done.length + 1}.aac`, 'audio/aac');
+        if (answer.costUsd !== null) await addTranscriptionCost(env, id, answer.costUsd);
+        piece = answer.stt;
+        await env.FILES.put(pieceKey, JSON.stringify(piece));
+        console.log(`Transcribed ${id}, piece ${done.length + 1} of ${pieces.length} (${formatTimestamp(from)}-${formatTimestamp(to)})`);
+      }
+      done.push({ start: from, stt: piece });
+    }
+    stt = joinPieces(done);
+  }
+  console.log(`Transcribed ${id} in ${Math.round((Date.now() - started) / 1000)} s`);
   await saveTranscript(env, id, stt, levels, libraryNames(env));
+  const kept = await env.FILES.list({ prefix: piecesPrefix(id) });
+  if (kept.objects.length > 0) await env.FILES.delete(kept.objects.map((o) => o.key));
+}
+
+/**
+ * Where a recording is quietest between two moments: by the loudness of its channels when the app
+ * measured it, otherwise by the size of its audio frames (the encoder spends few bytes on silence).
+ */
+function quietestIn(track: AacTrack, levels: Levels | null): (from: number, to: number) => number {
+  if (levels) {
+    const loudest = levels.mic.map((mic, i) => Math.max(mic, levels.system[i] ?? mic));
+    return (from, to) => quietestMoment(loudest, levels.windowMs / 1000, from, to);
+  }
+  return (from, to) => quietestMoment(track.sizes, 1024 / track.sampleRate, from, to);
 }
 
 /** A transcription gave up: the recording says why, and can be started again. */

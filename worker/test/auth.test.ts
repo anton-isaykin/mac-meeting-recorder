@@ -56,18 +56,3 @@ test('a session is issued again an hour after it was, so it lasts 30 days from t
   assert.equal(needsRenewal(now + 30 * day - 2 * 3600 * 1000, now), true); // two hours old
   assert.equal(needsRenewal(now + 3 * day, now), true);
 });
-
-test('a signed audio link works for its recording until it expires', async () => {
-  const { signedAudioPath, audioLinkValid } = await import('../src/auth.ts');
-  const now = Date.UTC(2026, 11, 9);
-  const path = await signedAudioPath('rec_1xagMG9f3J', 'secret', now + 3600_000);
-  const query = new URL(path, 'https://x.test').searchParams;
-  const [expires, signature] = [query.get('expires')!, query.get('signature')!];
-  assert.ok(path.startsWith('/audio/rec_1xagMG9f3J?'));
-  assert.equal(await audioLinkValid('rec_1xagMG9f3J', expires, signature, 'secret', now), true);
-  assert.equal(await audioLinkValid('rec_1xagMG9f3K', expires, signature, 'secret', now), false);
-  assert.equal(await audioLinkValid('rec_1xagMG9f3J', expires, signature, 'other', now), false);
-  assert.equal(await audioLinkValid('rec_1xagMG9f3J', expires, signature, 'secret', now + 3601_000), false);
-  assert.equal(await audioLinkValid('rec_1xagMG9f3J', String(Number(expires) + 60), signature, 'secret', now), false);
-  assert.equal(await audioLinkValid('rec_1xagMG9f3J', expires, signature, undefined, now), false);
-});

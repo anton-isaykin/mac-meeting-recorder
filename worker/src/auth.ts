@@ -209,25 +209,6 @@ function decodeNext(encoded: string | undefined): string | null {
   }
 }
 
-/**
- * A link to a recording's audio that needs no sign-in and works until it expires: ElevenLabs
- * fetches the audio by it (`/audio/<id>?expires=<Unix seconds>&signature=…`).
- */
-export async function signedAudioPath(id: string, secret: string, expiresAt: number): Promise<string> {
-  const expires = Math.floor(expiresAt / 1000);
-  const signature = await crypto.subtle.sign('HMAC', await hmacKey(secret), encoder.encode(`audio:${id}:${expires}`));
-  return `/audio/${id}?expires=${expires}&signature=${base64url(new Uint8Array(signature))}`;
-}
-
-export async function audioLinkValid(id: string, expires: string, signature: string, secret: string | undefined, now: number): Promise<boolean> {
-  if (!secret || !/^\d+$/.test(expires) || Number(expires) * 1000 <= now) return false;
-  try {
-    return await crypto.subtle.verify('HMAC', await hmacKey(secret), fromBase64url(signature), encoder.encode(`audio:${id}:${expires}`));
-  } catch {
-    return false;
-  }
-}
-
 async function hmacKey(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }

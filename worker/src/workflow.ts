@@ -7,21 +7,15 @@ import { SttError } from './elevenlabs.ts';
 import type { AppEnv } from './http.ts';
 import { transcribeNow, transcriptionFailed } from './recordings.ts';
 
-/** The recording, and the address the worker was asked at (`https://mr.isaykin.com`). */
-export interface TranscribeParams {
-  id: string;
-  origin: string;
-}
-
-export class TranscribeWorkflow extends WorkflowEntrypoint<AppEnv, TranscribeParams> {
-  async run(event: WorkflowEvent<TranscribeParams>, step: WorkflowStep): Promise<void> {
-    const { id, origin } = event.payload;
+export class TranscribeWorkflow extends WorkflowEntrypoint<AppEnv, { id: string }> {
+  async run(event: WorkflowEvent<{ id: string }>, step: WorkflowStep): Promise<void> {
+    const { id } = event.payload;
     try {
       // ElevenLabs answers when it is done, minutes for a long call. A failed attempt (ElevenLabs
       // down, a network error) is tried twice more.
       await step.do('transcribe', { retries: { limit: 2, delay: '1 minute', backoff: 'exponential' }, timeout: '45 minutes' }, async () => {
         try {
-          await transcribeNow(this.env, id, origin);
+          await transcribeNow(this.env, id);
         } catch (error) {
           if (error instanceof SttError && error.permanent) throw new NonRetryableError(error.message);
           throw error;

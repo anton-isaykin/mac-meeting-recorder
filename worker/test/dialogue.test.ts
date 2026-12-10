@@ -5,6 +5,9 @@ import {
   formatDialogue,
   formatTimestamp,
   isAnonymousLabel,
+  joinPieces,
+  planPieces,
+  quietestMoment,
   fromStoredWords,
   pickMe,
   sampleSpans,
@@ -197,3 +200,38 @@ test('a sound event interrupts a monologue', () => {
   assert.ok(start >= 0 && end <= 29.2, `${start}-${end}`);
 });
 
+
+test('a long recording is cut at the quietest moment near every 90 minutes', () => {
+  // One value per second: loud everywhere, quiet for 3 s at 88:20 and at 3:02:00.
+  const loudness = new Array(5 * 3600).fill(-20);
+  for (const at of [88 * 60 + 20, 182 * 60]) for (let i = 0; i < 3; i++) loudness[at + i] = -80;
+  const quietest = (from: number, to: number) => quietestMoment(loudness, 1, from, to);
+  assert.deepEqual(planPieces(60 * 60, quietest), [[0, 3600]]);
+  // Up to 95 minutes still goes in one piece.
+  assert.deepEqual(planPieces(95 * 60, quietest), [[0, 5700]]);
+  const pieces = planPieces(5 * 3600, quietest);
+  assert.equal(pieces.length, 4);
+  assert.ok(Math.abs(pieces[0][1] - (88 * 60 + 21.5)) <= 1.5);
+  // The second cut is looked for 85 to 95 minutes after the first one.
+  assert.ok(Math.abs(pieces[1][1] - (182 * 60 + 1.5)) <= 1.5);
+  for (let i = 1; i < pieces.length; i++) assert.equal(pieces[i][0], pieces[i - 1][1]);
+  assert.equal(pieces[3][1], 5 * 3600);
+  for (const [from, to] of pieces) assert.ok(to - from <= 95 * 60 + 1);
+});
+
+test('the transcripts of pieces join into one: times shifted, unknown voices numbered apart', () => {
+  const joined = joinPieces([
+    { start: 0, stt: { language_code: 'en', audio_duration_secs: 100, words: [w('Hi', 1, 2, 'speaker_0'), w('there', 3, 4, 'voi_anna')] } },
+    { start: 100, stt: { language_code: 'en', audio_duration_secs: 50, words: [w('Yes', 1, 2, 'speaker_0'), w('no', 3, 4, 'speaker_1'), w('ok', 5, 6, 'voi_anna')] } },
+  ]);
+  const spoken = joined.words.filter((x) => x.type === 'word');
+  assert.deepEqual(spoken.map((x) => [x.text, x.start, x.speaker_id]), [
+    ['Hi', 1, 'speaker_0'],
+    ['there', 3, 'voi_anna'],
+    ['Yes', 101, 'speaker_1'],
+    ['no', 103, 'speaker_2'],
+    ['ok', 105, 'voi_anna'],
+  ]);
+  assert.equal(joined.audio_duration_secs, 150);
+  assert.equal(joined.words.filter((x) => x.type === 'spacing').length, 1);
+});

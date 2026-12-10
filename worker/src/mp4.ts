@@ -22,6 +22,8 @@ export class Mp4Error extends Error {}
 /** Frames this close together in the file are fetched in one read, up to this much at a time. */
 const READ_GAP_BYTES = 1024 * 1024;
 const READ_MAX_BYTES = 16 * 1024 * 1024;
+/** One read of `adtsChunks`. */
+const CHUNK_READ_BYTES = 4 * 1024 * 1024;
 
 const SAMPLE_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 
@@ -259,6 +261,60 @@ export async function readAdts(read: RangeReader, track: AacTrack, frames: numbe
     at += 7 + silent.length;
   }
   return out;
+}
+
+/** The frames that start in [from, to) seconds: the first one, and the one after the last. */
+export function framesBetween(track: AacTrack, from: number, to: number): [number, number] {
+  const firstStartingAt = (t: number): number => {
+    let lo = 0;
+    let hi = track.sizes.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (track.times[mid] < t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const first = firstStartingAt(from);
+  return [first, Math.max(first, firstStartingAt(to))];
+}
+
+/** How many bytes `adtsChunks` yields for the frames [first, end). */
+export function adtsLength(track: AacTrack, first: number, end: number): number {
+  let bytes = 0;
+  for (let i = first; i < end; i++) bytes += 7 + track.sizes[i];
+  return bytes;
+}
+
+/**
+ * The frames [first, end) as an ADTS stream (audio/aac), a few megabytes at a time, so a piece of
+ * a long recording never sits in memory whole.
+ */
+export async function* adtsChunks(read: RangeReader, track: AacTrack, first: number, end: number): AsyncGenerator<Uint8Array> {
+  let k = first;
+  while (k < end) {
+    const start = track.offsets[k];
+    let stop = k + 1;
+    while (stop < end) {
+      const before = track.offsets[stop - 1] + track.sizes[stop - 1];
+      const next = track.offsets[stop];
+      if (next < before || next - before > READ_GAP_BYTES || next + track.sizes[stop] - start > CHUNK_READ_BYTES) break;
+      stop++;
+    }
+    const bytes = await read(start, track.offsets[stop - 1] + track.sizes[stop - 1] - start);
+    const out = new Uint8Array(adtsLength(track, k, stop));
+    let at = 0;
+    for (let j = k; j < stop; j++) {
+      const size = track.sizes[j];
+      const from = track.offsets[j] - start;
+      if (from + size > bytes.byteLength) throw new Mp4Error('The audio file is shorter than its sample table');
+      out.set(adtsHeader(track, size), at);
+      out.set(bytes.subarray(from, from + size), at + 7);
+      at += 7 + size;
+    }
+    yield out;
+    k = stop;
+  }
 }
 
 export function adtsHeader(track: Pick<AacTrack, 'objectType' | 'sampleRate' | 'channels'>, payload: number): Uint8Array {

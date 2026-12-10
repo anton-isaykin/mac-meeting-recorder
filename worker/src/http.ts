@@ -22,6 +22,8 @@ export const audioKey = (recordingId: string) => `recordings/${recordingId}/audi
 /** Loudness of both channels, sent by the app; tells which voice is on the microphone. */
 export const levelsKey = (recordingId: string) => `recordings/${recordingId}/levels.json`;
 /** The words of the transcript with their timings: the only copy of what was said. */
+/** The transcripts of a long recording's pieces, kept until all of them are done. */
+export const piecesPrefix = (recordingId: string) => `recordings/${recordingId}/pieces/`;
 export const transcriptKey = (recordingId: string) => `recordings/${recordingId}/transcript.json`;
 /** The exact sample a speaker library profile was registered from (ElevenLabs cannot give it back). */
 export const profileSampleKey = (voiceId: string) => `voices/${voiceId}.aac`;

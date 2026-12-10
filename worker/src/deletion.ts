@@ -1,5 +1,5 @@
 // Deleting a recording or a person. The interface asks for confirmation first; nothing here can be undone.
-import { HttpError, audioKey, levelsKey, transcriptKey } from './http.ts';
+import { HttpError, audioKey, levelsKey, piecesPrefix, transcriptKey } from './http.ts';
 import type { AppEnv } from './http.ts';
 import { STALE_TRANSCRIBING_MS, requireRecording } from './recordings.ts';
 import { displayName, getPerson, removeOrphansStatement } from './store.ts';
@@ -22,7 +22,8 @@ export async function deleteRecording(env: AppEnv, id: string) {
     env.DB.prepare('DELETE FROM recordings WHERE id = ?').bind(id),
     removeOrphansStatement(env.DB),
   ]);
-  await env.FILES.delete([audioKey(id), levelsKey(id), transcriptKey(id)]);
+  const pieces = await env.FILES.list({ prefix: piecesPrefix(id) });
+  await env.FILES.delete([audioKey(id), levelsKey(id), transcriptKey(id), ...pieces.objects.map((o) => o.key)]);
   console.log(`Deleted recording ${id}`);
   return { id, deleted: true };
 }

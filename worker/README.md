@@ -161,10 +161,15 @@ page then says so and suggests ⌘C in Voice Memos and ⌘V in the page, or goin
 
 **Transcription runs in the background.** `POST /api/recordings/:id/transcribe` only starts it and
 answers at once; a Cloudflare Workflow (`TranscribeWorkflow`, `src/workflow.ts`)
-gives ElevenLabs a link to the audio (signed, good for an hour: `GET /audio/<id>?expires=…&signature=…`, the one
-address that needs no sign-in; a worker running on this Mac sends the file itself) and stores the result, so the app or the browser tab may go away. The
+sends the audio to ElevenLabs and stores the result, so the app or the browser tab may go away. The
 recording's `status` says how it went: `transcribing`, then `transcribed` or `failed` (after three
 attempts; the recording page offers to try again).
+
+A recording longer than 95 minutes is transcribed in pieces of about 90 minutes: ElevenLabs gives up
+on a request after two minutes, and that is what some two hours of audio take it. Each piece ends at
+the quietest second within 5 minutes of its 90th, so no word is cut in half. The pieces' transcripts
+are joined into one; a voice ElevenLabs does not know is a separate unknown voice in every piece (it
+numbers them anew each time), a voice from the speaker library is the same person throughout.
 
 **Ids.** Everything the worker creates has an id of the form `<kind>_<Unix seconds in base62><4
 random base62 characters>`: recordings `rec_1xagMG9f3J`, people `per_…`, voice profiles registered
