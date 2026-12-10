@@ -72,7 +72,7 @@ function Columns() {
       <col className="w-32" />
       <col />
       <col className="w-20" />
-      <col className="w-[18rem]" />
+      <col className="w-[21rem]" />
     </colgroup>
   );
 }
@@ -109,7 +109,7 @@ function RecordingCell({ fragment: f, more = 0 }: { fragment: Fragment; more?: n
 
 function UnknownTable({ fragments, people, onDone }: { fragments: Fragment[]; people: Person[]; onDone: (status: string) => void }) {
   return (
-    <Table className="min-w-[36rem] table-fixed">
+    <Table className="min-w-[39rem] table-fixed">
       <Columns />
       <VoiceHeader last="Who is it" />
       <TableBody>
@@ -138,6 +138,7 @@ function UnknownTable({ fragments, people, onDone }: { fragments: Fragment[]; pe
                     type="button"
                     variant="ghost"
                     size="sm"
+                    className="h-7 shrink-0 px-2"
                     title="Several people under one label, or nobody worth naming: stop offering this voice"
                     onClick={async () => onDone((await api.skipVoice(f.recordingId, f.label, true)).status)}
                   >
@@ -178,7 +179,7 @@ function NotInElevenLabs({
       title="Not in ElevenLabs yet"
       description="People with a name here whose voice ElevenLabs does not know yet: yours, or voices with too little solo speech to add."
     >
-      <Table className="min-w-[36rem] table-fixed">
+      <Table className="min-w-[39rem] table-fixed">
         <Columns />
         <VoiceHeader last="" />
         <TableBody>

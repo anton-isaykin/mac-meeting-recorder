@@ -256,6 +256,7 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
                           type="button"
                           variant="ghost"
                           size="sm"
+                          className="h-7 shrink-0 px-2"
                           title="Several people under one label, or nobody worth naming: stop offering this voice"
                           onClick={() => skip(s, true)}
                         >
