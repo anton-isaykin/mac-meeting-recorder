@@ -249,3 +249,29 @@ test('the transcripts of pieces join into one: times shifted, unknown voices num
   assert.equal(joined.audio_duration_secs, 150);
   assert.equal(joined.words.filter((x) => x.type === 'spacing').length, 1);
 });
+
+test('pieces of 4 s and more are joined, longest first, until there are 10 s; shorter ones never', () => {
+  // speaker_0 speaks 6 s, 3 s, 5 s and 4.5 s, with speaker_1 in between.
+  const say = (label: string, from: number, to: number): SttWord[] => {
+    const out: SttWord[] = [];
+    for (let t = from; t < to - 1e-9; t += 0.5) out.push({ type: 'word', speaker_id: label, start: t, end: t + 0.4, text: 'w' });
+    return out;
+  };
+  const words = [
+    ...say('speaker_0', 0, 6),
+    ...say('speaker_1', 8, 10),
+    ...say('speaker_0', 12, 15),
+    ...say('speaker_1', 17, 19),
+    ...say('speaker_0', 21, 26),
+    ...say('speaker_1', 28, 30),
+    ...say('speaker_0', 32, 36.5),
+    ...say('speaker_1', 38, 40),
+    ...say('speaker_2', 50, 53),
+  ];
+  const spans = sampleSpans(words, 'speaker_0', 55);
+  assert.equal(spans.length, 2);
+  assert.ok(spans[0][0] < 1 && spans[0][1] > 5 && spans[1][0] >= 20.5 && spans[1][1] <= 26.2, JSON.stringify(spans));
+  // A voice whose longest piece is under 4 s stays one piece.
+  assert.equal(sampleSpans(words, 'speaker_1', 55).length, 1);
+  assert.equal(sampleSpans(words, 'speaker_2', 55).length, 1);
+});

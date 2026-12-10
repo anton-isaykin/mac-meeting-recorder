@@ -144,6 +144,8 @@ export const isAnonymousLabel = (label: string): boolean => /^speaker_\d+$/.test
  * short remarks of a quick exchange, said by several people, under a label of their own.
  */
 export const SAMPLE_MIN_SPEECH_SECONDS = 4;
+/** A sample with this much of the voice needs no more pieces: what the speaker library asks for. */
+export const SAMPLE_ENOUGH_SECONDS = 10;
 /** A sample is at most this long: the speaker library takes up to a minute. */
 export const SAMPLE_MAX_SECONDS = 55;
 /**
@@ -188,8 +190,8 @@ interface SamplePiece {
 
 /**
  * The audio that goes to the speaker library as a voice sample, and that the interface plays for an
- * unknown voice: one uninterrupted piece of up to `maxSeconds`, or nothing. One piece only: pieces
- * from different places put together are how several people end up in one "voice".
+ * unknown voice: one uninterrupted piece of up to `maxSeconds`, or a few shorter ones, or nothing.
+ * Short pieces from many places put together are how several people end up in one "voice".
  *
  * 1. The voice's solo stretches: its words with no other voice, sound event or pause longer than
  *    `SAMPLE_MAX_PAUSE_SECONDS` in between.
@@ -198,16 +200,32 @@ interface SamplePiece {
  *    minus a penalty for the moments the other channel of the recording is heard over the voice
  *    (with channel levels). Among windows nearly as good as the best, the one nearest the middle of
  *    the stretch is taken, so a five-minute monologue gives a minute from its middle.
- * 3. The best window of all stretches is the sample.
+ * 3. The best window of all stretches is the sample. When it is shorter than
+ *    `SAMPLE_ENOUGH_SECONDS`, the next best windows of other stretches are added until there is
+ *    that much, but only windows of `SAMPLE_MIN_SPEECH_SECONDS` or more: a shorter one is too
+ *    little to be sure whose voice it is, so it is never joined to anything.
  */
 export function sampleSpans(words: SttWord[], label: string, maxSeconds: number, levels: Levels | null = null): [number, number][] {
   const crosstalk = crosstalkSeconds(words, label, levels);
-  let best: SamplePiece | null = null;
+  const pieces: SamplePiece[] = [];
   for (const turn of soloTurns(words, label)) {
     const piece = bestWindow(turn, true, maxSeconds, crosstalk) ?? bestWindow(turn, false, maxSeconds, crosstalk);
-    if (piece && (!best || piece.score > best.score || (piece.score === best.score && piece.speech > best.speech))) best = piece;
+    if (piece) pieces.push(piece);
   }
-  return best ? [[best.start, best.end]] : [];
+  if (pieces.length === 0) return [];
+  pieces.sort((x, y) => y.score - x.score || y.speech - x.speech || x.start - y.start);
+  const seconds = (piece: SamplePiece) => piece.end - piece.start;
+  const taken = [pieces[0]];
+  let total = seconds(pieces[0]);
+  if (total >= SAMPLE_MIN_SPEECH_SECONDS) {
+    for (const piece of pieces.slice(1)) {
+      if (total >= SAMPLE_ENOUGH_SECONDS) break;
+      if (seconds(piece) < SAMPLE_MIN_SPEECH_SECONDS || total + seconds(piece) > maxSeconds) continue;
+      taken.push(piece);
+      total += seconds(piece);
+    }
+  }
+  return taken.sort((x, y) => x.start - y.start).map((piece): [number, number] => [piece.start, piece.end]);
 }
 
 /** How long the voice's sample is, in seconds: 0 when it never speaks alone. */

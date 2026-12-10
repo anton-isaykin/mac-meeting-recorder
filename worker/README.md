@@ -117,7 +117,8 @@ pick a person or type a new name. For an unknown voice
 - cuts the one piece of the recording where that voice speaks alone longest and cleanest (up to
   55 s; no other voice, sound event or pause over a second in it, since someone the transcript has
   no words for may talk in a pause) out of the `.m4a`, without decoding it (AAC frames copied into
-  an ADTS stream, `src/mp4.ts`). Pieces from different places are never put together. A voice
+  an ADTS stream, `src/mp4.ts`). When that piece is shorter than 10 s, the next
+  longest pieces are added until there are 10 s, but never a piece shorter than 4 s. A voice
   with less than 4 s in such a piece is named but not registered. The library wants more than 10 s, so a
   shorter sample gets silence at the end (silent AAC frames) until it is 11.5 s long;
 - registers the sample as a new profile `voi_…` in the speaker library (every sample of a person is
