@@ -106,6 +106,8 @@ any other voice `speaker_0`, `speaker_1`, … (labels that mean nothing across r
    microphone (left) channel and absent from system audio (right), because call apps never play
    your own voice back. An unrecognized voice with at least 70% of its speech clearly (10 dB) louder
    on the microphone is you: the one person with `is_me = 1`, named "Me" until you rename it.
+   Only when somebody was heard in system audio: a conversation in a room, recorded by hand, has
+   every voice on the microphone, so nobody there is taken for you by the channels.
 3. **Unknown.** Any other voice has no person until you name it. Voices with only a few words are
    left alone.
 

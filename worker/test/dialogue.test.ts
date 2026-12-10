@@ -98,6 +98,8 @@ test('the voice on the microphone channel is me, in a group call', () => {
 test('nobody is me without levels or without a clear microphone voice', () => {
   const words = [w('Hello', 0, 2, 'speaker_0'), w('Hi', 2, 4, 'speaker_1')];
   assert.equal(pickMe(speakerStats(words, null)), null);
+  // Both voices only on the microphone (people in a room, nothing in system audio).
+  assert.equal(pickMe(speakerStats(words, levels(4, [[0, 4]], []))), null);
   // Both voices only on system audio (e.g. a recording of a webinar).
   assert.equal(pickMe(speakerStats(words, levels(4, [], [[0, 4]]))), null);
 });

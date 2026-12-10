@@ -118,9 +118,12 @@ export function speakerStats(words: SttWord[], levels?: Levels | null): SpeakerS
 
 /**
  * The voice that is you: call apps never play your own voice back, so your speech is loud on the
- * microphone channel and absent from system audio. Returns null when no voice clearly qualifies.
+ * microphone channel and absent from system audio. Returns null when no voice clearly qualifies,
+ * and when nobody was heard in system audio: a conversation in a room recorded by hand has every
+ * voice on the microphone, and the one that talks most is not necessarily you.
  */
 export function pickMe(stats: SpeakerStats[]): string | null {
+  if (!stats.some((s) => s.systemWindows >= ME_MIN_WINDOWS)) return null;
   let best: SpeakerStats | null = null;
   for (const s of stats) {
     if (s.micShare === null || s.micShare < ME_MIN_SHARE || s.micWindows < ME_MIN_WINDOWS) continue;
