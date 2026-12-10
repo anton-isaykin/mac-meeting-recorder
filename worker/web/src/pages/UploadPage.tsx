@@ -6,7 +6,7 @@ import { ErrorNote, Muted, PageTitle } from '@/components/common';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { audioOnly } from '@/lib/audioOnly';
+import { leanAudio } from '@/lib/reencode';
 import { DROPPED, takeDropped } from '@/lib/dropped';
 import { guessStart, mediaDuration } from '@/lib/fileStart';
 import type { StartGuess } from '@/lib/fileStart';
@@ -38,6 +38,8 @@ export function UploadPage() {
   // Until the date or time is typed, they show the guess from the file in whatever zone is picked.
   const [typed, setTyped] = useState(false);
   const [sending, setSending] = useState<number | null>(null);
+  /** While the audio is encoded anew before the upload: the share done. */
+  const [preparing, setPreparing] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
 
@@ -128,9 +130,13 @@ export function UploadPage() {
     const controller = new AbortController();
     abort.current = controller;
     try {
-      // Only the audio track is uploaded: no video, no second audio track of a Voice Memo.
+      // Only the sound is uploaded, encoded anew in mono at 64 kbit/s: no video, no second audio
+      // track of a Voice Memo.
+      setPreparing(0);
+      const lean = await leanAudio(file, setPreparing, controller.signal);
+      setPreparing(null);
       const id = await uploadRecording(
-        await audioOnly(file),
+        lean,
         {
           startedAt: zonedIso(startMs, zone),
           durationSeconds: length,
@@ -145,6 +151,7 @@ export function UploadPage() {
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : String(e));
       setSending(null);
+      setPreparing(null);
     }
   }
 
@@ -261,7 +268,8 @@ export function UploadPage() {
           </Button>
           {sending !== null && (
             <>
-              <Progress share={sending} />
+              <Progress share={preparing ?? sending} />
+              <span className="text-sm text-muted-foreground">{preparing !== null ? 'Preparing the audio' : 'Uploading'}</span>
               <Button type="button" variant="ghost" size="sm" onClick={() => abort.current?.abort()}>
                 Cancel
               </Button>

@@ -157,9 +157,11 @@ offset; names like `2026-12-01 19.28 CET - Maria.m4a`), otherwise from the recor
 QuickTime file carries with its UTC offset, otherwise from the creation time inside the file. A
 recorder writes that when the recording starts, but an app that exports a copy writes the moment of
 the export.
-Before the upload the page leaves out everything but the file's AAC audio track
-(`web/src/lib/audioOnly.ts`, nothing is decoded): the video of a Zoom recording, and the second,
-spatial audio track (`apac`) of a Voice Memo, which is two thirds of such a file.
+Before the upload the page encodes the file's sound anew, in the browser: AAC, mono, 64 kbit/s
+(`web/src/lib/reencode.ts`: WebCodecs, frame by frame; `m4a.ts` writes the file). The video of a
+Zoom recording and the second, spatial audio track (`apac`) of a Voice Memo, two thirds of such a
+file, never leave the computer. In a browser that cannot do it, the AAC track goes up as it is
+(`audioOnly.ts`, nothing decoded).
 
 A file dropped on any page of the interface, or pasted with ⌘V, opens `/upload` with it. Voice
 Memos on a Mac drags a recording as a "file promise", which a browser may not turn into a file: the

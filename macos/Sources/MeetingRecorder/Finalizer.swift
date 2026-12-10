@@ -102,7 +102,11 @@ enum Finalizer {
                 do {
                     try fm.createDirectory(at: monthDir, withIntermediateDirectories: true)
                     try? fm.removeItem(at: temp)
-                    try encode(mic: micURL, system: systemURL, from: start, frames: frames, to: temp, bitRate: config.aacBitRate)
+                    // Two channels only when both have something in them: a conversation in a
+                    // room, recorded by hand, has nothing in system audio and is saved as mono.
+                    let stereo = isHeard(in: systemURL, from: start, frames: frames)
+                    try encode(mic: micURL, system: stereo ? systemURL : nil, from: start, frames: frames, to: temp,
+                               bitRate: config.aacBitRate)
                     try? fm.removeItem(at: output)  // left by an attempt that crashed right after this point
                     try fm.moveItem(at: temp, to: output)
                     outcome = .saved(SavedRecording(url: output, id: SessionInfo.id(for: call.startedAt), app: app, title: call.title,
@@ -151,18 +155,19 @@ enum Finalizer {
 
     // MARK: Encoding
 
-    /// Encodes `frames` frames of both tracks, starting at frame `start`.
-    private static func encode(mic: URL, system: URL, from start: Int64, frames: Int64, to output: URL, bitRate: Int) throws {
+    /// Encodes `frames` frames of the tracks, starting at frame `start`: the microphone on the left and
+    /// system audio on the right, or the microphone alone (mono) when `system` is nil.
+    private static func encode(mic: URL, system: URL?, from start: Int64, frames: Int64, to output: URL, bitRate: Int) throws {
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 2,
+            AVNumberOfChannelsKey: system == nil ? 1 : 2,
             AVEncoderBitRateKey: bitRate,
         ]
         let file = try AVAudioFile(forWriting: output, settings: settings,
                                    commonFormat: .pcmFormatFloat32, interleaved: false)
         let micIn = try? FileHandle(forReadingFrom: mic)
-        let systemIn = try? FileHandle(forReadingFrom: system)
+        let systemIn = system.flatMap { try? FileHandle(forReadingFrom: $0) }
         let offset = UInt64(start) * UInt64(TrackWriter.bytesPerFrame)
         try? micIn?.seek(toOffset: offset)
         try? systemIn?.seek(toOffset: offset)
@@ -179,7 +184,7 @@ enum Finalizer {
         while done < frames {
             let n = Int(min(Int64(chunk), frames - done))
             fill(channels[0], from: micIn, count: n)
-            fill(channels[1], from: systemIn, count: n)
+            if system != nil { fill(channels[1], from: systemIn, count: n) }
             buffer.frameLength = AVAudioFrameCount(n)
             try file.write(from: buffer)
             done += Int64(n)

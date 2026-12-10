@@ -111,7 +111,9 @@ The folder holds nothing else. The name is when the call started (on the Mac's c
 how far that clock was ahead of UTC, so the name stays exact when you travel), the app, and the
 call's name when the app shows one.
 
-- `.m4a`: AAC, 48 kHz, stereo, 96 kbps (about 45 MB per hour).
+- `.m4a`: AAC, 48 kHz, 64 kbps (about 29 MB per hour). Stereo when both channels have sound in them;
+  mono (the microphone alone) when nothing was heard in system audio, as in a conversation in a room
+  recorded by hand.
   **Left channel = your microphone, right channel = system audio (the other participants).**
   The two channels are aligned in time.
 - What happened during a recording (device switches, mic released, and so on) is in the log,
@@ -209,7 +211,7 @@ within a few seconds.
 | `ignoredBundleIDs` | Spokenly, ChatGPT, Claude, Raycast, OBS, Voice Memos, QuickTime, Photo Booth, Siri, terminals | apps that never trigger a recording (prefix match) |
 | `alwaysRecordBundleIDs` | FaceTime / `avconferenced` | background processes that do count as calls |
 | `browserBundleIDs` | Chrome, Safari, Firefox, Arc, Edge, Brave, Opera, Vivaldi, Chromium | apps whose playing audio does not keep a call going after the mic is released |
-| `aacBitRate` | `96000` | bit rate of the output file |
+| `aacBitRate` | `64000` | bit rate of the output file |
 | `notifications` | `true` | start / saved banners |
 | `minimumFreeDiskGB` | `2` | do not start below this free space |
 | `transcriptionServer` | `http://127.0.0.1:8787` | where recordings are sent for transcription; empty turns it off |

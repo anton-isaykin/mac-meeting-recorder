@@ -72,7 +72,7 @@ struct AppConfig: Codable, Equatable {
             "com.vivaldi.Vivaldi",
             "org.chromium.Chromium",
         ],
-        aacBitRate: 96_000,
+        aacBitRate: 64_000,
         notifications: true,
         minimumFreeDiskGB: 2,
         transcriptionServer: "http://127.0.0.1:8787",

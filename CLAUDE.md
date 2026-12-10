@@ -41,7 +41,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
     private aggregate device (deliberately without a sub-device, so Bluetooth headsets are not switched to HFP).
   - `TrackWriter.swift`: raw s16le mono 48 kHz. It aligns every buffer to the session timeline by host
     time: gaps are padded with silence, overlaps dropped, with a 40 ms tolerance.
-  - `Finalizer.swift`: raw tracks become one stereo AAC `.m4a` per call, named `<start> <UTC offset> <app> - <title>.m4a` (`2026-12-07 22-34-52 +0100 Zoom - Weekly sync.m4a`; no
+  - `Finalizer.swift`: raw tracks become one AAC `.m4a` per call (64 kbit/s; stereo, or mono with the microphone alone when nothing was heard in system audio), named `<start> <UTC offset> <app> - <title>.m4a` (`2026-12-07 22-34-52 +0100 Zoom - Weekly sync.m4a`; no
     sidecar: the name is all a recording carries, `Finalizer.parse(fileName:)` reads it back). It trims after the
     mic release, discards calls shorter than the minimum and automatic recordings with no other side (under 3 s of sound in the system track: dictation, not a call), marks a saved call with a `saved-<n>` file in the session
     directory, and parks a session in `failed-sessions` after 3 crashed attempts.
@@ -107,7 +107,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   recordings (rows and R2 files) and people (with their library profiles). A profile's registered sample is kept in
   R2 as `voices/<voice id>.aac` (ElevenLabs cannot return it); a website-made profile is cut from a recording.
 - `src/recordings.ts`: upload (one way for the app and the browser form: an R2 multipart upload under
-  `/api/uploads`, `.m4a`/`.qta` (Voice Memos on a Mac)/`.mp4`/`.mov` only; the page uploads only the file's AAC audio track, `web/src/lib/audioOnly.ts`), transcription, reading recordings. Transcription runs in the background: the endpoints set `status = transcribing` and start the Workflow `TranscribeWorkflow` (`src/workflow.ts`, binding `TRANSCRIBE`), which calls `transcribeNow` (3 attempts) and ends in `transcribed` or `failed`; nobody waits on an open request. Every recording must carry when the
+  `/api/uploads`, `.m4a`/`.qta` (Voice Memos on a Mac)/`.mp4`/`.mov` only; the page uploads only the sound, encoded anew in the browser as mono AAC at 64 kbit/s: `web/src/lib/reencode.ts` (WebCodecs) and `m4a.ts` (the muxer); without WebCodecs the AAC track as it is, `audioOnly.ts`), transcription, reading recordings. Transcription runs in the background: the endpoints set `status = transcribing` and start the Workflow `TranscribeWorkflow` (`src/workflow.ts`, binding `TRANSCRIBE`), which calls `transcribeNow` (3 attempts) and ends in `transcribed` or `failed`; nobody waits on an open request. Every recording must carry when the
   call started (`started_at`, ISO 8601 with a zone; `src/time.ts`); it is stored in UTC plus `utc_offset_minutes` (the clock of the place the call was recorded in), and the API answers it on that clock (`2026-12-07T22:34:52+01:00`). The app keeps the offset with the call from its start (`SessionInfo.Call.utcOffsetSeconds`: saving or sending may happen later, in another zone) and sends it from the
   upload job (`Transcriber.Job`); for a file picked by hand, from its name (`Transcriber.job(for:)`). `src/voices.ts`: naming voices, registering
   samples in the speaker library, linking and deleting library profiles. `src/people.ts`: people. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
