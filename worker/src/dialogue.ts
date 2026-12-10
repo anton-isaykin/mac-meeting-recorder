@@ -143,7 +143,7 @@ export const isAnonymousLabel = (label: string): boolean => /^speaker_\d+$/.test
  * library and not offered for naming. Such a "voice" is usually not a person: ElevenLabs files the
  * short remarks of a quick exchange, said by several people, under a label of their own.
  */
-export const SAMPLE_MIN_SPEECH_SECONDS = 8;
+export const SAMPLE_MIN_SPEECH_SECONDS = 4;
 /** A sample is at most this long: the speaker library takes up to a minute. */
 export const SAMPLE_MAX_SECONDS = 55;
 /**
@@ -419,15 +419,20 @@ export function quietestMoment(loudness: ArrayLike<number>, step: number, from: 
 
 /**
  * The pieces a recording of `duration` seconds is transcribed in, as [start, end): each about
- * `PIECE_SECONDS` long and ending where `quietest(from, to)` says, the last one taking what is left.
+ * `pieceSeconds` long and ending where `quietest(from, to)` says, the last one taking what is left.
  * A recording that fits in one request is one piece.
  */
-export function planPieces(duration: number, quietest: (from: number, to: number) => number): [number, number][] {
+export function planPieces(
+  duration: number,
+  quietest: (from: number, to: number) => number,
+  pieceSeconds = PIECE_SECONDS,
+): [number, number][] {
   const pieces: [number, number][] = [];
+  const window = Math.min(PIECE_CUT_WINDOW_SECONDS, pieceSeconds / 4);
   let start = 0;
-  while (duration - start > PIECE_SECONDS + PIECE_CUT_WINDOW_SECONDS) {
-    const from = start + PIECE_SECONDS - PIECE_CUT_WINDOW_SECONDS;
-    const to = start + PIECE_SECONDS + PIECE_CUT_WINDOW_SECONDS;
+  while (duration - start > pieceSeconds + window) {
+    const from = start + pieceSeconds - window;
+    const to = start + pieceSeconds + window;
     const cut = Math.min(to, Math.max(from, quietest(from, to)));
     pieces.push([start, cut]);
     start = cut;

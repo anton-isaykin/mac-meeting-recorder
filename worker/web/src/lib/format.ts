@@ -86,7 +86,7 @@ export const MATCH_HINTS: Record<string, string> = {
   me: 'Your voice: loud on the microphone channel. Not in ElevenLabs yet',
   manual: 'Named here, not added to ElevenLabs',
   unknown: 'ElevenLabs did not recognize this voice',
-  minor: 'Never speaks 8 seconds in one piece: possibly several people',
+  minor: 'Never speaks 4 seconds in one piece: possibly several people',
 };
 
 /** A short form of an error from the server; the whole text goes into a tooltip. */

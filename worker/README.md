@@ -106,7 +106,7 @@ any other voice `speaker_0`, `speaker_1`, … (labels that mean nothing across r
    on the microphone is you: the one person with `is_me = 1`, named "Me" until you rename it.
    Only when somebody was heard in system audio: a conversation in a room, recorded by hand, has
    every voice on the microphone, so nobody there is taken for you by the channels.
-3. **Unknown.** Any other voice has no person until you name it. A voice that never speaks for 8 seconds
+3. **Unknown.** Any other voice has no person until you name it. A voice that never speaks for 4 seconds
    in one piece is left alone and not offered for naming: such a "voice" is usually the short
    remarks of a quick exchange, said by several people, that ElevenLabs filed under one label.
 
@@ -118,7 +118,7 @@ pick a person or type a new name. For an unknown voice
   55 s; no other voice, sound event or pause over a second in it, since someone the transcript has
   no words for may talk in a pause) out of the `.m4a`, without decoding it (AAC frames copied into
   an ADTS stream, `src/mp4.ts`). Pieces from different places are never put together. A voice
-  with less than 8 s in such a piece is named but not registered. The library wants more than 10 s, so a
+  with less than 4 s in such a piece is named but not registered. The library wants more than 10 s, so a
   shorter sample gets silence at the end (silent AAC frames) until it is 11.5 s long;
 - registers the sample as a new profile `voi_…` in the speaker library (every sample of a person is
   a profile of its own);
@@ -157,6 +157,9 @@ offset; names like `2026-12-01 19.28 CET - Maria.m4a`), otherwise from the recor
 QuickTime file carries with its UTC offset, otherwise from the creation time inside the file. A
 recorder writes that when the recording starts, but an app that exports a copy writes the moment of
 the export.
+Before the upload the page leaves out everything but the file's AAC audio track
+(`web/src/lib/audioOnly.ts`, nothing is decoded): the video of a Zoom recording, and the second,
+spatial audio track (`apac`) of a Voice Memo, which is two thirds of such a file.
 
 A file dropped on any page of the interface, or pasted with ⌘V, opens `/upload` with it. Voice
 Memos on a Mac drags a recording as a "file promise", which a browser may not turn into a file: the
@@ -168,6 +171,8 @@ sends the audio to ElevenLabs and stores the result, so the app or the browser t
 recording's `status` says how it went: `transcribing`, then `transcribed` or `failed` (after three
 attempts; the recording page offers to try again).
 
+Only the audio track is sent to ElevenLabs, cut out of the file without decoding (a Voice Memos
+file or a video carries much else, and more than some 100 MB sent from a Worker does not arrive).
 A recording longer than 95 minutes is transcribed in pieces of about 90 minutes: ElevenLabs gives up
 on a request after two minutes, and that is what some two hours of audio take it. Each piece ends at
 the quietest second within 5 minutes of its 90th, so no word is cut in half. The pieces' transcripts

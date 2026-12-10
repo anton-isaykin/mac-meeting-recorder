@@ -1,5 +1,5 @@
 // Recordings: the upload (the same for the app and the browser), the transcription, and reading them back.
-import { SAMPLE_MIN_SPEECH_SECONDS, formatTimestamp, joinPieces, parseLevels, planPieces, quietestMoment } from './dialogue.ts';
+import { SAMPLE_MIN_SPEECH_SECONDS, formatTimestamp, joinPieces, parseLevels, planPieces, quietestMoment, PIECE_CUT_WINDOW_SECONDS, PIECE_SECONDS } from './dialogue.ts';
 import type { Levels, SttResponse } from './dialogue.ts';
 import { SttError, listLibrary, transcribe } from './elevenlabs.ts';
 import { HttpError, SOURCE_ID_PATTERN, audioKey, levelsKey, piecesPrefix, str } from './http.ts';
@@ -13,6 +13,11 @@ import type { LibraryNames, RecordingRow, SpeakerView } from './store.ts';
 
 /** A transcription still marked as running this long after its last attempt began is treated as abandoned. */
 export const STALE_TRANSCRIBING_MS = 60 * 60 * 1000;
+/**
+ * The audio of one request to ElevenLabs stays under this: sent from a Worker, 78 MB got through,
+ * 118 MB and 192 MB did not ("Network connection lost" within a second).
+ */
+const PIECE_MAX_BYTES = 80 * 1024 * 1024;
 
 /** What the upload and the voice endpoints answer; the app reads `speakers[].name`. */
 export interface TranscriptResult {
@@ -255,12 +260,20 @@ export async function transcribeNow(env: AppEnv, id: string): Promise<void> {
     if (!object) throw new SttError('The audio is missing; upload it again', true);
     return new Uint8Array(await object.arrayBuffer());
   };
-  // A file whose audio is not AAC cannot be cut here: it goes whole, whatever its length.
+  // Only the audio track is sent, as an ADTS stream cut out of the file without decoding: a Voice
+  // Memos file or a video carries much else. A file whose audio is not AAC goes whole.
   const track = await readAacTrack(read, head.size).catch(() => null);
-  const pieces = track ? planPieces(track.times[track.times.length - 1], quietestIn(track, levels)) : [];
+  let pieces: [number, number][] = [];
+  if (track) {
+    const duration = track.times[track.times.length - 1];
+    const bytesPerSecond = adtsLength(track, 0, track.sizes.length) / Math.max(duration, 1);
+    // A piece is at most 90 minutes and, cut as late as it may be, under PIECE_MAX_BYTES.
+    const seconds = Math.min(PIECE_SECONDS, Math.max(600, PIECE_MAX_BYTES / bytesPerSecond - PIECE_CUT_WINDOW_SECONDS));
+    pieces = planPieces(duration, quietestIn(track, levels), seconds);
+  }
 
   let stt: SttResponse;
-  if (!track || pieces.length < 2) {
+  if (!track) {
     console.log(`Transcribing ${id} (${megabytes} MB) with ElevenLabs ${model}...`);
     const audio = await env.FILES.get(key);
     if (!audio) throw new SttError('The audio is missing; upload it again', true);
@@ -269,7 +282,8 @@ export async function transcribeNow(env: AppEnv, id: string): Promise<void> {
     if (answer.costUsd !== null) await addTranscriptionCost(env, id, answer.costUsd);
     stt = answer.stt;
   } else {
-    console.log(`Transcribing ${id} (${megabytes} MB) with ElevenLabs ${model} in ${pieces.length} pieces, cut at ${pieces.slice(1).map(([at]) => formatTimestamp(at)).join(', ')}...`);
+    const cuts = pieces.length > 1 ? ` in ${pieces.length} pieces, cut at ${pieces.slice(1).map(([at]) => formatTimestamp(at)).join(', ')}` : '';
+    console.log(`Transcribing ${id} (${megabytes} MB) with ElevenLabs ${model}${cuts}...`);
     const done: { start: number; stt: SttResponse }[] = [];
     for (const [from, to] of pieces) {
       // A piece transcribed by an earlier attempt that failed later is not paid for twice.

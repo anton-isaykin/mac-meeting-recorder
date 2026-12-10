@@ -6,6 +6,7 @@ import { ErrorNote, Muted, PageTitle } from '@/components/common';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { audioOnly } from '@/lib/audioOnly';
 import { DROPPED, takeDropped } from '@/lib/dropped';
 import { guessStart, mediaDuration } from '@/lib/fileStart';
 import type { StartGuess } from '@/lib/fileStart';
@@ -127,8 +128,9 @@ export function UploadPage() {
     const controller = new AbortController();
     abort.current = controller;
     try {
+      // Only the audio track is uploaded: no video, no second audio track of a Voice Memo.
       const id = await uploadRecording(
-        file,
+        await audioOnly(file),
         {
           startedAt: zonedIso(startMs, zone),
           durationSeconds: length,

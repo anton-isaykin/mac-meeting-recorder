@@ -226,6 +226,11 @@ test('a long recording is cut at the quietest moment near every 90 minutes', () 
   for (let i = 1; i < pieces.length; i++) assert.equal(pieces[i][0], pieces[i - 1][1]);
   assert.equal(pieces[3][1], 5 * 3600);
   for (const [from, to] of pieces) assert.ok(to - from <= 95 * 60 + 1);
+  // Denser audio is cut into shorter pieces.
+  const shorter = planPieces(5 * 3600, quietest, 3600);
+  assert.ok(shorter.length >= 5 && shorter.length <= 6);
+  assert.equal(shorter[shorter.length - 1][1], 5 * 3600);
+  for (const [from, to] of shorter) assert.ok(to - from <= 65 * 60 + 1);
 });
 
 test('the transcripts of pieces join into one: times shifted, unknown voices numbered apart', () => {
