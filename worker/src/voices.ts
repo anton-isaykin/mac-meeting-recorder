@@ -105,14 +105,33 @@ async function sampleOf(env: AppEnv, recordingId: string, label: string): Promis
  */
 export async function skipSpeaker(env: AppEnv, id: string, label: string, skip: boolean): Promise<{ status: string }> {
   await requireRecording(env, id);
-  const [from, to] = skip ? ['unknown', 'skipped'] : ['skipped', 'unknown'];
-  const done = await env.DB.prepare(
-    `UPDATE recording_speakers SET match = ?1 WHERE recording_id = ?2 AND label = ?3 AND match = ?4 AND person_id IS NULL AND voice_id IS NULL`,
-  )
-    .bind(to, id, label, from)
-    .run();
-  if (done.meta.changes === 0) throw new HttpError(409, skip ? 'Only a voice that has no name can be left unnamed' : 'This voice was not left unnamed');
+  // A voice named by hand that has no profile (the library refused it, or it is too short) can be skipped too.
+  const [done] = await env.DB.batch([
+    env.DB.prepare(
+      skip
+        ? `UPDATE recording_speakers SET match = 'skipped', person_id = NULL WHERE recording_id = ?1 AND label = ?2 AND match IN ('unknown', 'manual') AND voice_id IS NULL`
+        : `UPDATE recording_speakers SET match = 'unknown' WHERE recording_id = ?1 AND label = ?2 AND match = 'skipped'`,
+    ).bind(id, label),
+    removeOrphansStatement(env.DB),
+  ]);
+  if (done.meta.changes === 0) throw new HttpError(409, skip ? 'Only a voice without a profile in ElevenLabs can be left unnamed' : 'This voice was not left unnamed');
   return { status: skip ? 'Left unnamed: it will not be offered for naming or added to ElevenLabs.' : 'Offered for naming again.' };
+}
+
+/**
+ * Takes the name off a voice that was named by hand and has no profile in the speaker library
+ * (the library refused it as too similar to somebody, or it is too short): it is unknown again.
+ */
+export async function unnameSpeaker(env: AppEnv, id: string, label: string): Promise<{ status: string }> {
+  await requireRecording(env, id);
+  const [done] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE recording_speakers SET match = 'unknown', person_id = NULL WHERE recording_id = ?1 AND label = ?2 AND match = 'manual' AND voice_id IS NULL`,
+    ).bind(id, label),
+    removeOrphansStatement(env.DB),
+  ]);
+  if (done.meta.changes === 0) throw new HttpError(409, 'Only a voice named by hand that has no profile in ElevenLabs can lose its name');
+  return { status: 'The name is taken off: the voice is unknown again.' };
 }
 
 type VoiceOutcome =

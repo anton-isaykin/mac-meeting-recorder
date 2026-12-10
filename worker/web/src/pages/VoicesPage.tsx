@@ -192,10 +192,24 @@ function NotInElevenLabs({
               <RecordingCell fragment={f} more={more} />
               <TableCell className="text-right tabular-nums">{duration(f.seconds)}</TableCell>
               <TableCell>
-                <AddToElevenLabs
-                  tooShort={f.seconds < minSpeechSeconds}
-                  onAdd={async () => onDone((await api.assignVoice(f.recordingId, f.label, { personId: f.personId! })).status)}
-                />
+                <div className="flex flex-wrap items-center gap-1">
+                  <AddToElevenLabs
+                    tooShort={f.seconds < minSpeechSeconds}
+                    onAdd={async () => onDone((await api.assignVoice(f.recordingId, f.label, { personId: f.personId! })).status)}
+                  />
+                  {f.match === 'manual' && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 shrink-0 px-2"
+                      title="Take the name off this voice: it is unknown again and can be named anew or skipped"
+                      onClick={async () => onDone((await api.unnameVoice(f.recordingId, f.label)).status)}
+                    >
+                      Remove name
+                    </Button>
+                  )}
+                </div>
               </TableCell>
             </TableRow>
           ))}

@@ -267,10 +267,34 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
                     </div>
                   )}
                   {s.voiceId === null && s.personId !== null && (
-                    <AddToElevenLabs
-                      tooShort={s.seconds < recording.minSpeechSeconds}
-                      onAdd={() => assign(s, { personId: s.personId! })}
-                    />
+                    <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5">
+                      <AddToElevenLabs
+                        tooShort={s.seconds < recording.minSpeechSeconds}
+                        onAdd={() => assign(s, { personId: s.personId! })}
+                      />
+                      {s.match === 'manual' && (
+                        <>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 shrink-0 px-2"
+                            title="Take the name off: the voice is unknown again"
+                            onClick={async () => onNamed((await api.unnameVoice(recording.id, s.label)).status)}
+                          >
+                            Remove name
+                          </Button>
+                          <PersonPicker
+                            key={s.name}
+                            people={people}
+                            initialName={s.name}
+                            action="Change"
+                            label={`Who is ${s.name}`}
+                            onSubmit={(ref) => assign(s, ref)}
+                          />
+                        </>
+                      )}
+                    </div>
                   )}
                 </TableCell>
               </TableRow>
