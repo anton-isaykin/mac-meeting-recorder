@@ -8,7 +8,7 @@
 // check) uses the JSON API under /api: recordings, people, and the voices to name. Naming an unknown
 // voice registers a sample of it in the speaker library, so the next call recognizes it.
 import { Hono } from 'hono';
-import { authenticate } from './auth.ts';
+import { audioLinkValid, authenticate } from './auth.ts';
 import { deletePerson, deleteRecording } from './deletion.ts';
 import { HttpError, personRef, readJson } from './http.ts';
 import { isId } from './ids.ts';
@@ -69,7 +69,16 @@ type HonoEnv = { Bindings: AppEnv };
 
 const app = new Hono<HonoEnv>();
 
-// Everything needs the app's bearer token or a Google sign-in (see auth.ts). A browser session is
+// The one address open without a sign-in: a recording's audio by a signed link that expires, which
+// is how ElevenLabs gets the audio to transcribe (see `transcribeNow`).
+app.get('/audio/:id', async (c) => {
+  const id = c.req.param('id');
+  const valid = await audioLinkValid(id, c.req.query('expires') ?? '', c.req.query('signature') ?? '', c.env.SESSION_SECRET, Date.now());
+  if (!valid || !isId(id, 'rec')) return c.text('Not found', 404);
+  return recordingAudio(c.env, id, c.req.raw);
+});
+
+// Everything else needs the app's bearer token or a Google sign-in (see auth.ts). A browser session is
 // renewed as it is used, so it lasts 30 days from the last visit.
 app.use('*', async (c, next) => {
   const auth = await authenticate(c.req.raw, c.env);

@@ -27,11 +27,25 @@ export interface Transcription {
 /**
  * Sends the recording to ElevenLabs speech-to-text with speaker diarization, matching the voices
  * against the workspace speaker library.
- * The audio is streamed from R2 into the multipart body, so long calls never sit in memory.
+ * ElevenLabs fetches the audio itself when given a link to it (`audio` is a URL): a call of several
+ * hours sent from here does not get through. Without a link (a worker running on this Mac, which
+ * ElevenLabs cannot reach) the audio is streamed from R2 into the multipart body.
  */
-export async function transcribe(env: Env, audio: R2ObjectBody, filename: string, contentType = 'audio/mp4'): Promise<Transcription> {
+export async function transcribe(env: Env, audio: R2ObjectBody | string, filename: string, contentType = 'audio/mp4'): Promise<Transcription> {
   const key = apiKey(env);
   const fields = requestFields(env);
+  if (typeof audio === 'string') {
+    const form = new FormData();
+    for (const [name, value] of fields) form.append(name, value);
+    form.append('cloud_storage_url', audio);
+    let answer: Response;
+    try {
+      answer = await fetch(sttUrl(env), { method: 'POST', headers: { 'xi-api-key': key }, body: form });
+    } catch (error) {
+      throw new SttError(`Could not reach ElevenLabs: ${String(error)}`, false);
+    }
+    return transcription(answer);
+  }
   const boundary = `----MeetingRecorder${crypto.randomUUID().replaceAll('-', '')}`;
   const encoder = new TextEncoder();
   let head = '';
@@ -72,6 +86,10 @@ export async function transcribe(env: Env, audio: R2ObjectBody, filename: string
     throw new SttError(`Could not reach ElevenLabs: ${String(error)}`, false);
   }
 
+  return transcription(response);
+}
+
+async function transcription(response: Response): Promise<Transcription> {
   if (!response.ok) {
     const body = (await response.text()).slice(0, 2000);
     // Bad input will fail again; auth, quota, rate limits and outages are worth retrying later.

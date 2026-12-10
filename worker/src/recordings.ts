@@ -4,6 +4,7 @@ import type { Levels, SttResponse } from './dialogue.ts';
 import { SttError, listLibrary, transcribe } from './elevenlabs.ts';
 import { HttpError, SOURCE_ID_PATTERN, audioKey, levelsKey, parseJsonObject, str } from './http.ts';
 import type { AppEnv } from './http.ts';
+import { signedAudioPath } from './auth.ts';
 import { isId, newId } from './ids.ts';
 import { callStart, localStart } from './time.ts';
 import { dialogueOf, getRecording, renderRecording, saveTranscript, speakersOf, storedWords } from './store.ts';
@@ -228,7 +229,7 @@ export async function transcribeRecording(env: AppEnv, id: string, url: URL): Pr
   }
   if (!(await env.FILES.head(audioKey(id)))) throw new HttpError(404, 'The audio is missing; upload it again');
   await setStatus(env, id, 'transcribing', null);
-  await env.TRANSCRIBE.create({ params: { id } });
+  await env.TRANSCRIBE.create({ params: { id, origin: url.origin } });
   return { id, status: 'transcribing' };
 }
 
@@ -236,7 +237,7 @@ export async function transcribeRecording(env: AppEnv, id: string, url: URL): Pr
  * One attempt to transcribe a recording, run by `TranscribeWorkflow`. Throws when it fails; an
  * `SttError` that is `permanent` will fail again the same way.
  */
-export async function transcribeNow(env: AppEnv, id: string): Promise<void> {
+export async function transcribeNow(env: AppEnv, id: string, origin: string): Promise<void> {
   const audio = await env.FILES.get(audioKey(id));
   if (!audio) throw new SttError('The audio is missing; upload it again', true);
   const levels = await storedLevels(env, id);
@@ -246,7 +247,12 @@ export async function transcribeNow(env: AppEnv, id: string): Promise<void> {
   const model = env.STT_MODEL.trim() || 'scribe_v3';
   console.log(`Transcribing ${id} (${(audio.size / 1_048_576).toFixed(1)} MB) with ElevenLabs ${model}...`);
   const type = audio.httpMetadata?.contentType;
-  const { stt, costUsd } = await transcribe(env, audio, `${id}.${audioExtension(type)}`, type);
+  // ElevenLabs takes the audio by a link that works for an hour; a worker on this Mac sends the file.
+  const link = origin.startsWith('https://') && env.SESSION_SECRET
+    ? origin + (await signedAudioPath(id, env.SESSION_SECRET, Date.now() + 60 * 60 * 1000))
+    : null;
+  if (link) await audio.body.cancel();
+  const { stt, costUsd } = await transcribe(env, link ?? audio, `${id}.${audioExtension(type)}`, type);
   const cost = costUsd === null ? 'cost unknown' : `$${costUsd.toFixed(4)}`;
   console.log(`Transcribed ${id} in ${Math.round((Date.now() - started) / 1000)} s (${cost})`);
   // Kept before anything else can fail: the money is spent either way.

@@ -161,7 +161,8 @@ page then says so and suggests ⌘C in Voice Memos and ⌘V in the page, or goin
 
 **Transcription runs in the background.** `POST /api/recordings/:id/transcribe` only starts it and
 answers at once; a Cloudflare Workflow (`TranscribeWorkflow`, `src/workflow.ts`)
-sends the audio to ElevenLabs and stores the result, so the app or the browser tab may go away. The
+gives ElevenLabs a link to the audio (signed, good for an hour: `GET /audio/<id>?expires=…&signature=…`, the one
+address that needs no sign-in; a worker running on this Mac sends the file itself) and stores the result, so the app or the browser tab may go away. The
 recording's `status` says how it went: `transcribing`, then `transcribed` or `failed` (after three
 attempts; the recording page offers to try again).
 
