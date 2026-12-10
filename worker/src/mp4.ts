@@ -19,6 +19,10 @@ export interface AacTrack {
 
 export class Mp4Error extends Error {}
 
+/** Frames this close together in the file are fetched in one read, up to this much at a time. */
+const READ_GAP_BYTES = 1024 * 1024;
+const READ_MAX_BYTES = 16 * 1024 * 1024;
+
 const SAMPLE_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 
 /** Finds the `moov` box among the top-level boxes of a file of `fileSize` bytes and parses its audio track. */
@@ -225,15 +229,17 @@ export async function readAdts(read: RangeReader, track: AacTrack, frames: numbe
   let at = 0;
   let k = 0;
   while (k < frames.length) {
-    // A run of frames that are next to each other in the file.
+    // A run of frames that lie close together in the file, fetched in one read. In a file with
+    // several tracks the frames of one are interleaved with the others': reading each stretch on
+    // its own would take hundreds of requests, so what lies between them is read along and skipped.
+    const first = track.offsets[frames[k]];
     let end = k + 1;
-    while (
-      end < frames.length &&
-      track.offsets[frames[end]] === track.offsets[frames[end - 1]] + track.sizes[frames[end - 1]]
-    ) {
+    while (end < frames.length) {
+      const before = track.offsets[frames[end - 1]] + track.sizes[frames[end - 1]];
+      const next = track.offsets[frames[end]];
+      if (next < before || next - before > READ_GAP_BYTES || next + track.sizes[frames[end]] - first > READ_MAX_BYTES) break;
       end++;
     }
-    const first = track.offsets[frames[k]];
     const last = frames[end - 1];
     const bytes = await read(first, track.offsets[last] + track.sizes[last] - first);
     for (let j = k; j < end; j++) {

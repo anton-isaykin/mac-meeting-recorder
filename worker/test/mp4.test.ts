@@ -36,12 +36,13 @@ test('picks the frames inside the spans', async () => {
   assert.equal(new Set(frames).size, frames.length);
 });
 
-test('copies frames into an ADTS stream, reading each run of frames at once', async () => {
+test('copies frames into an ADTS stream, reading frames that lie close together at once', async () => {
   const track = await readAacTrack(read, file.byteLength);
   const frames = [...framesInSpans(track, [[0, 0.5]]), ...framesInSpans(track, [[1, 1.5]])];
   reads.length = 0;
   const adts = await readAdts(read, track, frames);
-  assert.equal(reads.length, 2);
+  // Half a second apart in a small file: one read covers both stretches.
+  assert.equal(reads.length, 1);
   // Walk the stream frame by frame: every header has the sync word and the right length.
   let at = 0;
   let count = 0;

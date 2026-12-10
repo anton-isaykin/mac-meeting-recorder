@@ -5,6 +5,7 @@ import { CHANGED, api, audioUrl, sampleUrl, startTranscription } from '@/api';
 import type { Person, RecordingDetail, Speaker } from '@/api';
 import { ErrorNote, Muted, Notice, PageTitle, PlayButton, Section, Time } from '@/components/common';
 import { PersonPicker } from '@/components/PersonPicker';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -223,6 +224,11 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
                 </TableCell>
                 <TableCell className={cn('font-medium', s.match === 'unknown' && 'text-muted-foreground')} title={s.label}>
                   {s.name}
+                  {s.isMe && s.named && (
+                    <Badge variant="outline" className="ml-2 font-normal">
+                      you
+                    </Badge>
+                  )}
                 </TableCell>
                 <TableCell className="text-muted-foreground" title={`${MATCH_HINTS[s.match] ?? s.match}${mic}`}>
                   {MATCH_LABELS[s.match] ?? s.match}
