@@ -77,7 +77,7 @@ export const MATCH_LABELS: Record<string, string> = {
   me: 'You (mic)',
   manual: 'Named',
   unknown: 'Not named',
-  minor: 'A few words',
+  minor: 'Short remarks',
 };
 
 export const MATCH_HINTS: Record<string, string> = {
@@ -86,7 +86,7 @@ export const MATCH_HINTS: Record<string, string> = {
   me: 'Your voice: loud on the microphone channel. Not in ElevenLabs yet',
   manual: 'Named here, not added to ElevenLabs',
   unknown: 'ElevenLabs did not recognize this voice',
-  minor: 'Only a few words',
+  minor: 'Never speaks 8 seconds in one piece: possibly several people',
 };
 
 /** A short form of an error from the server; the whole text goes into a tooltip. */

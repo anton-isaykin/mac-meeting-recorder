@@ -138,12 +138,19 @@ export function pickMe(stats: SpeakerStats[]): string | null {
  */
 export const isAnonymousLabel = (label: string): boolean => /^speaker_\d+$/.test(label);
 
-/** A voice with less solo speech than this is not registered in the speaker library: too little to learn from. */
-export const SAMPLE_MIN_SPEECH_SECONDS = 4;
-/** Pieces of a voice shorter than this are left out of a voice sample. */
-export const SAMPLE_MIN_PIECE_SECONDS = 0.6;
-/** One uninterrupted piece with this much speech is the whole sample; a shorter one gets the next cleanest pieces added. */
-export const SAMPLE_ENOUGH_SECONDS = 20;
+/**
+ * A voice whose longest uninterrupted piece is shorter than this is not registered in the speaker
+ * library and not offered for naming. Such a "voice" is usually not a person: ElevenLabs files the
+ * short remarks of a quick exchange, said by several people, under a label of their own.
+ */
+export const SAMPLE_MIN_SPEECH_SECONDS = 8;
+/** A sample is at most this long: the speaker library takes up to a minute. */
+export const SAMPLE_MAX_SECONDS = 55;
+/**
+ * A pause longer than this ends a piece: somebody the transcript has no words for (an "mm-hmm",
+ * which we ask ElevenLabs to leave out) may be talking in it.
+ */
+const SAMPLE_MAX_PAUSE_SECONDS = 1;
 /**
  * Speech this close to another voice or a sound event is left out: at a change of turns voices
  * overlap and the transcript's boundaries are least exact. A short turn keeps its middle half, and
@@ -158,13 +165,16 @@ const SAMPLE_CROSSTALK_WEIGHT = 3;
 /** Windows this close to the best score are as good; the one nearest the middle of the monologue wins. */
 const SAMPLE_SCORE_TOLERANCE = 0.05;
 
-/** A stretch where one voice speaks with no other voice or sound event in between. */
+/** A stretch where one voice speaks with no other voice, sound event or long pause in between. */
 interface SoloTurn {
   words: [number, number][];
-  /** When the last other voice before this turn ended; -Infinity at the start of the recording. */
+  /** When the sound before this stretch ended (another voice, or the voice's own word before a pause); -Infinity at the start of the recording. */
   after: number;
-  /** When the next other voice starts; Infinity at the end of the recording. */
+  /** When the sound after it starts; Infinity at the end of the recording. */
   before: number;
+  /** How far from each end the sample keeps away: from another voice, not from a pause. */
+  guardAfter: number;
+  guardBefore: number;
 }
 
 interface SamplePiece {
@@ -178,34 +188,37 @@ interface SamplePiece {
 
 /**
  * The audio that goes to the speaker library as a voice sample, and that the interface plays for an
- * unknown voice: preferably one piece of up to `maxSeconds` from the longest, cleanest monologue.
+ * unknown voice: one uninterrupted piece of up to `maxSeconds`, or nothing. One piece only: pieces
+ * from different places put together are how several people end up in one "voice".
  *
- * 1. The voice's solo turns: its words with no other voice or sound event in between.
- * 2. In each turn, a guard second next to another voice is skipped (less in a short turn), and every window of up to
- *    `maxSeconds` that starts and ends on a word is scored: seconds of speech, minus a penalty for
- *    the moments the other channel of the recording is heard over the voice (with channel levels).
- *    Among windows nearly as good as the best, the one nearest the middle of the turn is taken, so
- *    a five-minute monologue gives a minute from its middle, away from both interruptions.
- * 3. The best window of all turns is the sample. When it has less than `SAMPLE_ENOUGH_SECONDS` of
- *    speech (the voice never talks long without being interrupted), the best windows of other turns
- *    are added until it has, within `maxSeconds` in all. Returned in time order.
+ * 1. The voice's solo stretches: its words with no other voice, sound event or pause longer than
+ *    `SAMPLE_MAX_PAUSE_SECONDS` in between.
+ * 2. In each stretch, a guard second next to another voice is skipped (less in a short turn), and
+ *    every window of up to `maxSeconds` that starts and ends on a word is scored: seconds of speech,
+ *    minus a penalty for the moments the other channel of the recording is heard over the voice
+ *    (with channel levels). Among windows nearly as good as the best, the one nearest the middle of
+ *    the stretch is taken, so a five-minute monologue gives a minute from its middle.
+ * 3. The best window of all stretches is the sample.
  */
 export function sampleSpans(words: SttWord[], label: string, maxSeconds: number, levels: Levels | null = null): [number, number][] {
-  const turns = soloTurns(words, label);
   const crosstalk = crosstalkSeconds(words, label, levels);
-  const pieces = turns
-    .map((turn) => {
-      const span = turn.words[turn.words.length - 1][1] - turn.words[0][0];
-      const guard = Math.min(SAMPLE_GUARD_SECONDS, span / 4);
-      return bestWindow(turn, guard, maxSeconds, crosstalk) ?? bestWindow(turn, 0, maxSeconds, crosstalk);
-    })
-    .filter((piece): piece is SamplePiece => piece !== null);
-  return pieces.length > 0 ? choosePieces(pieces, maxSeconds) : [];
+  let best: SamplePiece | null = null;
+  for (const turn of soloTurns(words, label)) {
+    const piece = bestWindow(turn, true, maxSeconds, crosstalk) ?? bestWindow(turn, false, maxSeconds, crosstalk);
+    if (piece && (!best || piece.score > best.score || (piece.score === best.score && piece.speech > best.speech))) best = piece;
+  }
+  return best ? [[best.start, best.end]] : [];
+}
+
+/** How long the voice's sample is, in seconds: 0 when it never speaks alone. */
+export function sampleSeconds(words: SttWord[], label: string, maxSeconds: number, levels: Levels | null = null): number {
+  return sampleSpans(words, label, maxSeconds, levels).reduce((sum, [start, end]) => sum + end - start, 0);
 }
 
 function soloTurns(words: SttWord[], label: string): SoloTurn[] {
-  const turns: SoloTurn[] = [];
-  let current: SoloTurn | null = null;
+  // The voice's turns: its words between two other voices (or sound events).
+  const turns: { words: [number, number][]; after: number; before: number }[] = [];
+  let current: (typeof turns)[number] | null = null;
   let otherEnd = -Infinity;
   for (const word of words) {
     if (word.type === 'spacing' || word.start == null || word.end == null) continue;
@@ -222,7 +235,25 @@ function soloTurns(words: SttWord[], label: string): SoloTurn[] {
       otherEnd = Math.max(otherEnd, end);
     }
   }
-  return turns;
+  // Each turn, split at its long pauses.
+  const out: SoloTurn[] = [];
+  for (const turn of turns) {
+    const span = turn.words[turn.words.length - 1][1] - turn.words[0][0];
+    const guard = Math.min(SAMPLE_GUARD_SECONDS, span / 4);
+    let from = 0;
+    for (let i = 1; i <= turn.words.length; i++) {
+      if (i < turn.words.length && turn.words[i][0] - turn.words[i - 1][1] <= SAMPLE_MAX_PAUSE_SECONDS) continue;
+      out.push({
+        words: turn.words.slice(from, i),
+        after: from === 0 ? turn.after : turn.words[from - 1][1],
+        before: i === turn.words.length ? turn.before : turn.words[i][0],
+        guardAfter: from === 0 ? guard : 0,
+        guardBefore: i === turn.words.length ? guard : 0,
+      });
+      from = i;
+    }
+  }
+  return out;
 }
 
 /**
@@ -249,14 +280,14 @@ function crosstalkSeconds(words: SttWord[], label: string, levels: Levels | null
   };
 }
 
-/** The best window of up to `maxSeconds` in one turn, at least `guard` away from other voices. */
+/** The best window of up to `maxSeconds` in one stretch, kept away from other voices when `guarded`. */
 function bestWindow(
   turn: SoloTurn,
-  guard: number,
+  guarded: boolean,
   maxSeconds: number,
   crosstalk: (start: number, end: number) => number,
 ): SamplePiece | null {
-  const words = turn.words.filter(([a, b]) => a >= turn.after + guard && b <= turn.before - guard);
+  const words = guarded ? turn.words.filter(([a, b]) => a >= turn.after + turn.guardAfter && b <= turn.before - turn.guardBefore) : turn.words;
   if (words.length === 0) return null;
   const spoken = [0];
   for (const [a, b] of words) spoken.push(spoken[spoken.length - 1] + (b - a));
@@ -276,22 +307,6 @@ function bestWindow(
   const middle = (words[0][0] + words[words.length - 1][1]) / 2;
   const offCenter = (w: SamplePiece) => Math.abs((w.start + w.end) / 2 - middle);
   return windows.filter((w) => w.score >= good).reduce((x, y) => (offCenter(y) < offCenter(x) ? y : x));
-}
-
-function choosePieces(pieces: SamplePiece[], maxSeconds: number): [number, number][] {
-  const [first, ...rest] = [...pieces].sort((x, y) => y.score - x.score || y.speech - x.speech);
-  const chosen: [number, number][] = [[first.start, first.end]];
-  let speech = first.speech;
-  let length = first.end - first.start;
-  for (const piece of rest) {
-    if (speech >= SAMPLE_ENOUGH_SECONDS || length >= maxSeconds) break;
-    if (piece.speech < SAMPLE_MIN_PIECE_SECONDS || piece.score <= 0) continue;
-    const end = Math.min(piece.end, piece.start + maxSeconds - length);
-    chosen.push([piece.start, end]);
-    speech += piece.speech * ((end - piece.start) / (piece.end - piece.start));
-    length += end - piece.start;
-  }
-  return chosen.sort((x, y) => x[0] - y[0]);
 }
 
 /** "1:02:03" or "02:03". */

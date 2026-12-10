@@ -1,5 +1,5 @@
 // D1 access: recordings, the voices found in them, and the people those voices belong to.
-import { buildUtterances, formatDialogue, formatTimestamp, fromStoredWords, isAnonymousLabel, pickMe, speakerStats, toStoredWords } from './dialogue.ts';
+import { buildUtterances, formatDialogue, formatTimestamp, fromStoredWords, isAnonymousLabel, pickMe, sampleSeconds, speakerStats, toStoredWords, SAMPLE_MAX_SECONDS, SAMPLE_MIN_SPEECH_SECONDS } from './dialogue.ts';
 import type { Levels, SttResponse, SttWord } from './dialogue.ts';
 import { transcriptKey } from './http.ts';
 import { newId } from './ids.ts';
@@ -47,9 +47,6 @@ export interface SpeakerView {
   seconds: number;
 }
 
-/** Voices with less speech than this are noise of the diarization and do not get a person. */
-const MINOR_WORDS = 3;
-const MINOR_SECONDS = 2;
 
 export const nameKey = (name: string): string =>
   name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
@@ -127,7 +124,8 @@ export async function saveTranscript(
 ): Promise<void> {
   const db = env.DB;
   const words = toStoredWords(stt.words);
-  const stats = speakerStats(fromStoredWords(words), levels);
+  const spoken = fromStoredWords(words);
+  const stats = speakerStats(spoken, levels);
   const meLabel = pickMe(stats);
   const statements: D1PreparedStatement[] = [
     db.prepare('DELETE FROM recording_speakers WHERE recording_id = ?').bind(recordingId),
@@ -144,7 +142,8 @@ export async function saveTranscript(
       personId = await meId(db);
       match = 'me';
     } else {
-      match = s.words < MINOR_WORDS && s.seconds < MINOR_SECONDS ? 'minor' : 'unknown';
+      // No piece long enough to tell whose voice it is: not a voice to name (see SAMPLE_MIN_SPEECH_SECONDS).
+      match = sampleSeconds(spoken, s.label, SAMPLE_MAX_SECONDS, levels) < SAMPLE_MIN_SPEECH_SECONDS ? 'minor' : 'unknown';
     }
     statements.push(
       db

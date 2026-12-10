@@ -10,6 +10,7 @@ import {
   quietestMoment,
   fromStoredWords,
   pickMe,
+  sampleSeconds,
   sampleSpans,
   speakerStats,
   toStoredWords,
@@ -175,13 +176,21 @@ test('a voice sample avoids a monologue with the other channel heard over it', (
   assert.ok(spans[0][0] > 100 && spans[0][1] < 140, `${spans[0]}`);
 });
 
-test('a voice that never talks long gets several short pieces, up to enough speech', () => {
+test('a voice that never talks long gets one of its short pieces, not several put together', () => {
   const words: SttWord[] = [];
   for (let t = 0; t < 200; t += 5) words.push(...speech('speaker_0', t, t + 2), ...speech('speaker_1', t + 2, t + 5));
   const spans = sampleSpans(words, 'speaker_0', 55);
-  assert.ok(spans.length > 5, `${spans.length} pieces`);
-  assert.ok(lengthOf(spans) >= 20 && lengthOf(spans) <= 55, `${lengthOf(spans)} s`);
-  for (const [a, b] of spans) assert.ok(Math.floor(a / 5) === Math.floor(b / 5) && b % 5 <= 2.0001, `${a}-${b} stays in the voice's own turn`);
+  assert.equal(spans.length, 1);
+  const [[a, b]] = spans;
+  assert.ok(Math.floor(a / 5) === Math.floor(b / 5) && b % 5 <= 2.0001, `${a}-${b} stays in the voice's own turn`);
+  assert.ok(sampleSeconds(words, 'speaker_0', 55) <= 2.0001);
+});
+
+test('a long pause inside a monologue ends the piece: somebody unheard by the transcript may talk in it', () => {
+  // 12 s of speech, 3 s of nothing, 20 s of speech: the sample is the longer part, without the pause.
+  const words = [...speech('speaker_0', 0, 12), ...speech('speaker_0', 15, 35)];
+  const [[a, b]] = sampleSpans(words, 'speaker_0', 55);
+  assert.ok(a >= 14.8 && b <= 35.2 && b - a > 19, `${a}-${b}`);
 });
 
 test('a voice with only one short remark still has a sample', () => {

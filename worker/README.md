@@ -106,16 +106,19 @@ any other voice `speaker_0`, `speaker_1`, … (labels that mean nothing across r
    on the microphone is you: the one person with `is_me = 1`, named "Me" until you rename it.
    Only when somebody was heard in system audio: a conversation in a room, recorded by hand, has
    every voice on the microphone, so nobody there is taken for you by the channels.
-3. **Unknown.** Any other voice has no person until you name it. Voices with only a few words are
-   left alone.
+3. **Unknown.** Any other voice has no person until you name it. A voice that never speaks for 8 seconds
+   in one piece is left alone and not offered for naming: such a "voice" is usually the short
+   remarks of a quick exchange, said by several people, that ElevenLabs filed under one label.
 
 **Naming a voice.** Open the Voices page (the console prints the link), listen to each voice and
 pick a person or type a new name. For an unknown voice
 (`speaker_N`) the worker then:
 
-- cuts the pieces of the recording where only that voice speaks (up to 55 s) out of the `.m4a`,
-  without decoding it (AAC frames copied into an ADTS stream, `src/mp4.ts`). A voice with less
-  than 4 s of such speech is named but not registered. The library wants more than 10 s, so a
+- cuts the one piece of the recording where that voice speaks alone longest and cleanest (up to
+  55 s; no other voice, sound event or pause over a second in it, since someone the transcript has
+  no words for may talk in a pause) out of the `.m4a`, without decoding it (AAC frames copied into
+  an ADTS stream, `src/mp4.ts`). Pieces from different places are never put together. A voice
+  with less than 8 s in such a piece is named but not registered. The library wants more than 10 s, so a
   shorter sample gets silence at the end (silent AAC frames) until it is 11.5 s long;
 - registers the sample as a new profile `voi_…` in the speaker library (every sample of a person is
   a profile of its own);
