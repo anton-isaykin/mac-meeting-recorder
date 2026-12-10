@@ -1,11 +1,10 @@
-// Recordings: the upload from the app, the upload from the browser, the transcription, and reading them back.
+// Recordings: the upload (the same for the app and the browser), the transcription, and reading them back.
 import { SAMPLE_MIN_SPEECH_SECONDS, parseLevels } from './dialogue.ts';
 import type { Levels, SttResponse } from './dialogue.ts';
 import { SttError, listLibrary, transcribe } from './elevenlabs.ts';
 import { HttpError, SOURCE_ID_PATTERN, audioKey, levelsKey, parseJsonObject, str } from './http.ts';
 import type { AppEnv } from './http.ts';
 import { isId, newId } from './ids.ts';
-import { MultipartError, readUpload } from './multipart.ts';
 import { callStart, localStart } from './time.ts';
 import { dialogueOf, getRecording, renderRecording, saveTranscript, speakersOf, storedWords } from './store.ts';
 import type { LibraryNames, RecordingRow, SpeakerView } from './store.ts';
@@ -32,56 +31,6 @@ interface CallDetails {
   title: string | null;
 }
 
-/** POST /recording: stores the audio and starts transcribing it. */
-export async function receiveRecording(request: Request, env: AppEnv, url: URL): Promise<{ id: string; status: string }> {
-  const length = Number(request.headers.get('content-length'));
-  if (!request.body || !Number.isFinite(length) || length <= 0) {
-    throw new HttpError(411, 'Send the recording as multipart/form-data with a Content-Length');
-  }
-  let upload;
-  try {
-    upload = await readUpload(request.body, request.headers.get('content-type') ?? '', length, 'audio');
-  } catch (error) {
-    if (error instanceof MultipartError) throw new HttpError(error.status as 400, error.message);
-    throw error;
-  }
-
-  let levels: Levels | null = null;
-  let id: string;
-  try {
-    const metadata = parseJsonObject(upload.fields.get('metadata') ?? '{}', 'metadata');
-    const sourceId = str(metadata.id) ?? '';
-    if (!SOURCE_ID_PATTERN.test(sourceId)) throw new HttpError(400, 'metadata.id must be 1-128 letters, digits, ".", "_" or "-"');
-    // When the call started is part of every recording: without it the upload is refused.
-    const details = callDetails(metadata.started_at, metadata.duration_seconds, metadata.app, metadata.title, 'started_at');
-    const levelsText = upload.fields.get('levels');
-    if (levelsText !== undefined) {
-      levels = parseLevels(parseJsonObject(levelsText, 'levels'));
-      if (!levels) throw new HttpError(400, 'levels must be {windowMs, mic[], system[]}');
-    }
-    id = await upsertFromApp(env, sourceId, details);
-  } catch (error) {
-    await upload.file.cancel().catch(() => {});
-    throw error;
-  }
-
-  // The audio streams into R2 as it arrives; an upload that ends badly fails the put.
-  const { readable, writable } = new FixedLengthStream(upload.fileBytes);
-  const [put, piped] = await Promise.allSettled([
-    env.FILES.put(audioKey(id), readable, { httpMetadata: { contentType: 'audio/mp4' } }),
-    upload.file.pipeTo(writable),
-  ]);
-  for (const result of [piped, put]) {
-    if (result.status === 'rejected') {
-      if (result.reason instanceof MultipartError) throw new HttpError(result.reason.status as 400, result.reason.message);
-      throw result.reason;
-    }
-  }
-  if (levels) await env.FILES.put(levelsKey(id), JSON.stringify(levels));
-  console.log(`Received ${id} (${(upload.fileBytes / 1_048_576).toFixed(1)} MB)`);
-  return transcribeRecording(env, id, url);
-}
-
 function callDetails(startedAt: unknown, durationSeconds: unknown, app: unknown, title: unknown, field: string): CallDetails {
   const start = callStart(startedAt);
   if (!start) {
@@ -97,10 +46,10 @@ function callDetails(startedAt: unknown, durationSeconds: unknown, app: unknown,
 }
 
 /**
- * The recording the app knows by this source id; a new one gets an id that carries the time the
- * call started. Uploading the same source id again (a retry, or ?force=1) keeps the recording.
+ * Creates the recording the app knows by this source id, or updates it: uploading the same source
+ * id again keeps the recording, its transcript and an edited title. Answers the recording's id.
  */
-async function upsertFromApp(env: AppEnv, sourceId: string, call: CallDetails): Promise<string> {
+async function upsertFromApp(env: AppEnv, id: string, sourceId: string, call: CallDetails): Promise<string> {
   const row = await env.DB.prepare(
     `INSERT INTO recordings (id, source_id, status, started_at, duration_seconds, app, title, utc_offset_minutes)
      VALUES (?1, ?2, 'uploaded', ?3, ?4, ?5, ?6, ?7)
@@ -110,7 +59,7 @@ async function upsertFromApp(env: AppEnv, sourceId: string, call: CallDetails): 
        updated_at = CASE WHEN status = 'transcribing' THEN updated_at ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now') END
      RETURNING id`,
   )
-    .bind(newId('rec', Date.parse(call.startedAt)), sourceId, call.startedAt, call.durationSeconds, call.app, call.title, call.utcOffsetMinutes)
+    .bind(id, sourceId, call.startedAt, call.durationSeconds, call.app, call.title, call.utcOffsetMinutes)
     .first<{ id: string }>();
   return row!.id;
 }
@@ -157,8 +106,9 @@ export async function recordingAudio(env: AppEnv, id: string, request: Request):
   return new Response(object.body, { headers });
 }
 
-// Uploads from the browser form. A Worker takes at most 100 MB per request, and a Zoom video runs to
-// hundreds, so the browser sends the file in parts into an R2 multipart upload, then completes it.
+// Uploads, from the app and from the browser form alike. A Worker takes at most 100 MB per request,
+// and a long call or a Zoom video runs to hundreds, so the file is sent in parts into an R2
+// multipart upload, which is then completed.
 // The recording gets its id when the upload starts (the form already knows when the call started),
 // so the file lands in its final place. Transcription is a separate request
 // (POST /api/recordings/:id/transcribe).
@@ -188,11 +138,22 @@ function uploadId(value: string): string {
   return value;
 }
 
-/** POST /api/uploads {fileName, startedAt}: starts an upload; answers the id the recording will have. */
+function sourceIdOf(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !SOURCE_ID_PATTERN.test(value)) throw new HttpError(400, 'sourceId must be 1-128 letters, digits, ".", "_" or "-"');
+  return value;
+}
+
+/**
+ * POST /api/uploads {fileName, startedAt, sourceId?}: starts an upload; answers the id the recording
+ * will have. `sourceId` is the app's own id for the call: sent again, it is the same recording.
+ */
 export async function startUpload(env: AppEnv, body: Record<string, unknown>) {
   const contentType = uploadType(body.fileName);
   const { startedAt } = callDetails(body.startedAt, null, null, null, 'startedAt');
-  const id = newId('rec', Date.parse(startedAt));
+  const sourceId = sourceIdOf(body.sourceId);
+  const known = sourceId ? await env.DB.prepare('SELECT id FROM recordings WHERE source_id = ?').bind(sourceId).first<{ id: string }>() : null;
+  const id = known?.id ?? newId('rec', Date.parse(startedAt));
   const upload = await env.FILES.createMultipartUpload(audioKey(id), { httpMetadata: { contentType } });
   return { id, uploadId: upload.uploadId, partBytes: UPLOAD_PART_BYTES };
 }
@@ -213,8 +174,9 @@ export async function abortUpload(env: AppEnv, id: string, upload: string) {
 }
 
 /**
- * POST /api/uploads/:id/complete {uploadId, parts, startedAt, durationSeconds, app, title}:
- * joins the parts and creates the recording, not transcribed yet.
+ * POST /api/uploads/:id/complete {uploadId, parts, startedAt, durationSeconds, app, title, sourceId?,
+ * levels?}: joins the parts and creates the recording, not transcribed yet. `levels` is the
+ * loudness of both channels, which the app measures.
  */
 export async function completeUpload(env: AppEnv, id: string, body: Record<string, unknown>) {
   uploadId(id);
@@ -226,18 +188,33 @@ export async function completeUpload(env: AppEnv, id: string, body: Record<strin
     if (typeof part.partNumber !== 'number' || typeof part.etag !== 'string') throw new HttpError(400, 'parts must be [{partNumber, etag}]');
     return { partNumber: part.partNumber, etag: part.etag };
   });
+  const sourceId = sourceIdOf(body.sourceId);
+  let levels: Levels | null = null;
+  if (body.levels !== undefined && body.levels !== null) {
+    levels = parseLevels(body.levels);
+    if (!levels) throw new HttpError(400, 'levels must be {windowMs, mic[], system[]}');
+  }
   const object = await env.FILES.resumeMultipartUpload(audioKey(id), upload).complete(parts);
-  await env.DB.prepare(
-    `INSERT INTO recordings (id, status, started_at, utc_offset_minutes, duration_seconds, app, title) VALUES (?, 'uploaded', ?, ?, ?, ?, ?)`,
-  )
-    .bind(id, call.startedAt, call.utcOffsetMinutes, call.durationSeconds, call.app, call.title)
-    .run();
+  if (sourceId) {
+    // Two uploads of one call that both started before either was finished: the first one stays.
+    if ((await upsertFromApp(env, id, sourceId, call)) !== id) {
+      await env.FILES.delete(audioKey(id));
+      throw new HttpError(409, 'This call was uploaded meanwhile; start the upload again');
+    }
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO recordings (id, status, started_at, utc_offset_minutes, duration_seconds, app, title) VALUES (?, 'uploaded', ?, ?, ?, ?, ?)`,
+    )
+      .bind(id, call.startedAt, call.utcOffsetMinutes, call.durationSeconds, call.app, call.title)
+      .run();
+  }
+  if (levels) await env.FILES.put(levelsKey(id), JSON.stringify(levels));
   console.log(`Uploaded ${id}, started ${call.startedAt} (${(object.size / 1_048_576).toFixed(1)} MB)`);
   return { id };
 }
 
 /**
- * POST /api/recordings/:id/transcribe, and the last step of POST /recording: starts transcribing a
+ * POST /api/recordings/:id/transcribe: starts transcribing a
  * recording that is not transcribed yet (?force=1: again). The transcription itself runs in the
  * background (`TranscribeWorkflow`), whoever asked for it may leave; the recording's status says
  * how it went: 'transcribing', then 'transcribed' or 'failed'.

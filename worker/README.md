@@ -64,16 +64,15 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | Request | What it does |
 |---|---|
 | `GET /` | list of endpoints (in a browser: the interface) |
-| `POST /recording` | `multipart/form-data` with, in this order, `metadata` (JSON: `id`, the sender's own id for the call, see Ids below; `started_at`, when the call started as ISO 8601 with its zone; both required; `app`, `title` (the call's name) and `duration_seconds` are optional), `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) and `audio` (the `.m4a`, always the last part). Stores the audio in R2, transcribes it, links the voices, prints the dialogue and returns it. A recording that was transcribed before is not sent to ElevenLabs again unless `?force=1` |
 | `GET /api/recordings` | all recordings with their status |
 | `GET /api/recordings/:id` | one recording: details, voices, transcript; `?format=text` for console text (also printed) |
 | `PATCH /api/recordings/:id` | `{"title": "Weekly sync"}`: renames the call (`""` clears the name). A name set here is kept when the app uploads the recording again |
 | `DELETE /api/recordings/:id` | deletes the recording: its row, who spoke in it, and its audio, levels and transcript in R2. People known only from it go too unless named by hand; speaker library profiles stay. The file on the Mac is not touched |
 | `GET /api/recordings/:id/audio` | the whole recording, for the player on the recording page; answers `Range` requests (206) so it can seek |
 | `POST /api/recordings/:id/transcribe` | starts transcribing a recording that is not transcribed yet (an upload from the form, or one that failed); `?force=1` again. Answers `{id, status}` at once |
-| `POST /api/uploads` | `{"fileName": "call.m4a", "startedAt"}` (`.m4a`, `.qta`, `.mp4` or `.mov`): starts an upload from the browser; answers `id` (the id the recording will have), `uploadId`, `partBytes` |
+| `POST /api/uploads` | `{"fileName": "call.m4a", "startedAt", "sourceId"}` (`.m4a`, `.qta`, `.mp4` or `.mov`): starts an upload, from the app or the browser alike. `sourceId` (optional) is the sender's own id for the call, see Ids below: sent again, it is the same recording. Answers `id` (the id the recording will have), `uploadId`, `partBytes` |
 | `PUT /api/uploads/:id/parts/:n?uploadId=…` | part `n` of the file (`partBytes` long, the last one shorter): a request may carry at most 100 MB, so the file goes into an R2 multipart upload |
-| `POST /api/uploads/:id/complete` | `{"uploadId", "parts": [{"partNumber", "etag"}], "startedAt", "durationSeconds", "app", "title"}`: joins the parts and creates the recording, not transcribed yet |
+| `POST /api/uploads/:id/complete` | `{"uploadId", "parts": [{"partNumber", "etag"}], "startedAt", "durationSeconds", "app", "title", "sourceId", "levels"}`: joins the parts and creates the recording, not transcribed yet. `startedAt` is when the call started, ISO 8601 with its zone; `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) is the loudness of both channels, measured by the app |
 | `DELETE /api/uploads/:id?uploadId=…` | gives up an upload |
 | `GET /api/recordings/:id/speakers/:label/sample` | the audio of one voice where it speaks alone (`audio/aac`) |
 | `PUT /api/recordings/:id/speakers/:label` | `{"personId": "per_…"}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. An unknown voice (`speaker_N`) is registered in the speaker library (see below) |
@@ -86,9 +85,8 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | `GET /api/profiles/:voiceId/sample` | what a library profile sounds like (`audio/aac`): the sample it was registered from, or, for an older profile or one made on the website, the voice cut again from a recording where ElevenLabs recognized it (header `x-sample`) |
 | `DELETE /api/profiles/:voiceId` | deletes a profile from the speaker library; recordings keep who their voices are |
 
-By hand: `curl -F 'metadata={"id":"test-1","started_at":"2026-12-07T22:34:52+01:00"}' -F audio=@call.m4a localhost:8787/recording`.
-The audio streams into R2 as it arrives, so it never sits in the worker's memory; that is why it
-must be the last part and the request needs a `Content-Length` (curl and the app send one).
+By hand: `make transcribe FILE=/path/to/call.m4a` (in the repository root) sends a file the way the
+app does.
 
 Errors come back as `{"error": "..."}`. The app treats 400, 413 and 422 as final (the recording
 cannot be transcribed) and retries everything else.
@@ -161,8 +159,8 @@ A file dropped on any page of the interface, or pasted with ⌘V, opens `/upload
 Memos on a Mac drags a recording as a "file promise", which a browser may not turn into a file: the
 page then says so and suggests ⌘C in Voice Memos and ⌘V in the page, or going through Finder.
 
-**Transcription runs in the background.** `POST /recording` and `POST /api/recordings/:id/transcribe`
-only start it and answer at once; a Cloudflare Workflow (`TranscribeWorkflow`, `src/workflow.ts`)
+**Transcription runs in the background.** `POST /api/recordings/:id/transcribe` only starts it and
+answers at once; a Cloudflare Workflow (`TranscribeWorkflow`, `src/workflow.ts`)
 sends the audio to ElevenLabs and stores the result, so the app or the browser tab may go away. The
 recording's `status` says how it went: `transcribing`, then `transcribed` or `failed` (after three
 attempts; the recording page offers to try again).

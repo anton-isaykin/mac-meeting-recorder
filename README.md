@@ -134,8 +134,9 @@ make worker                                    # runs the worker on http://127.0
 The flow:
 
 1. A recording is saved. The app queues it in `~/Library/Application Support/MeetingRecorder/uploads/`
-   and sends it to the worker in one `POST /recording`: the call's start, app and name, the loudness of
-   both channels per 100 ms, then the `.m4a`.
+   and sends it to the worker: the `.m4a` in parts of 10 MB (a call of several hours is larger than
+   one request may be), then the call's start, app and name and the loudness of both channels per
+   100 ms.
 2. The worker stores the audio (R2), sends it to ElevenLabs Speech-to-Text (`scribe_v3`,
    `diarize=true`, `use_speaker_library=true`; works for 1:1 and group calls alike) and gets every
    word with a speaker label.

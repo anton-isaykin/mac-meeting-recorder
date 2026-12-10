@@ -2,10 +2,10 @@ import Accelerate
 import AVFoundation
 import Foundation
 
-/// Sends finished recordings to the transcription worker (`worker/` in the repository) in one
-/// `POST /recording` (multipart/form-data): what the call was (its id, start, app, name and
-/// length), the loudness of both channels (which the worker uses to tell which voice is you), then
-/// the .m4a.
+/// Sends finished recordings to the transcription worker (`worker/` in the repository): the .m4a in
+/// parts (`/api/uploads`), then what the call was (its id, start, app, name and length) and the
+/// loudness of both channels (which the worker uses to tell which voice is you), then the request
+/// to transcribe it.
 ///
 /// Every recording becomes a job file in Application Support/MeetingRecorder/uploads first, so it
 /// waits there (across restarts) while the worker is not running, and is sent once it is.
@@ -203,62 +203,75 @@ final class Transcriber {
         let iso = ISO8601DateFormatter()
         iso.timeZone = TimeZone(secondsFromGMT: job.utcOffsetSeconds) ?? .current
         iso.formatOptions = [.withInternetDateTime]
-        var metadata: [String: Any] = [
-            "id": job.id,
-            "started_at": iso.string(from: job.startedAt),
-            "app": job.app,
-            "duration_seconds": (seconds * 10).rounded() / 10,
-        ]
-        if let title = job.title { metadata["title"] = title }
+        let startedAt = iso.string(from: job.startedAt)
+        let api = base.appendingPathComponent("api")
+        func json(_ method: String, _ path: String, _ body: [String: Any]) throws -> [String: Any] {
+            var call = request(api.appendingPathComponent(path), method: method, token: token)
+            call.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let answer = try send(call, body: try JSONSerialization.data(withJSONObject: body))
+            return (try? JSONSerialization.jsonObject(with: answer) as? [String: Any]) ?? [:]
+        }
 
-        let boundary = "MeetingRecorder-\(UUID().uuidString)"
-        let body = FileManager.default.temporaryDirectory
-            .appendingPathComponent("MeetingRecorder-upload-\(UUID().uuidString).multipart")
-        defer { try? FileManager.default.removeItem(at: body) }
-        try Self.writeMultipart(
-            to: body, boundary: boundary,
-            fields: [
-                ("metadata", try JSONSerialization.data(withJSONObject: metadata)),
-                ("levels", try JSONSerialization.data(withJSONObject: levels)),
-            ],
-            audio: audio)
-
-        var post = request(base.appendingPathComponent("recording"), method: "POST", token: token)
-        post.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let response = try send(post, file: body)
-        return (try? JSONSerialization.jsonObject(with: response) as? [String: Any]) ?? [:]
+        // The file goes in parts: a request to the worker may carry at most 100 MB, and a call of
+        // a few hours is more than that.
+        let started = try json("POST", "uploads", [
+            "fileName": "recording.\(audio.pathExtension.lowercased())", "startedAt": startedAt, "sourceId": job.id,
+        ])
+        guard let id = started["id"] as? String, let uploadID = started["uploadId"] as? String,
+              let partBytes = started["partBytes"] as? Int, partBytes > 0 else {
+            throw UploadError.retry("the server did not start the upload")
+        }
+        var query = URLComponents()
+        query.queryItems = [URLQueryItem(name: "uploadId", value: uploadID)]
+        func url(_ path: String) -> URL {
+            var parts = URLComponents(url: api.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+            parts.percentEncodedQuery = query.percentEncodedQuery
+            return parts.url!
+        }
+        do {
+            let input: FileHandle
+            do {
+                input = try FileHandle(forReadingFrom: audio)
+            } catch {
+                throw UploadError.permanent("cannot read the audio: \(error.localizedDescription)")
+            }
+            defer { try? input.close() }
+            var parts: [[String: Any]] = []
+            while let chunk = try input.read(upToCount: partBytes), !chunk.isEmpty {
+                let put = request(url("uploads/\(id)/parts/\(parts.count + 1)"), method: "PUT", token: token)
+                let answer = try sendPart(put, body: chunk)
+                guard let part = try? JSONSerialization.jsonObject(with: answer) as? [String: Any] else {
+                    throw UploadError.retry("the server did not confirm part \(parts.count + 1)")
+                }
+                parts.append(part)
+            }
+            var call: [String: Any] = [
+                "uploadId": uploadID, "parts": parts, "sourceId": job.id, "startedAt": startedAt,
+                "durationSeconds": (seconds * 10).rounded() / 10, "app": job.app, "levels": levels,
+            ]
+            if let title = job.title { call["title"] = title }
+            _ = try json("POST", "uploads/\(id)/complete", call)
+        } catch {
+            // Best effort: the server drops an unfinished upload after a week anyway.
+            _ = try? send(request(url("uploads/\(id)"), method: "DELETE", token: token))
+            throw error
+        }
+        return try json("POST", "recordings/\(id)/transcribe", [:])
     }
 
-    /// The upload body as a file, so the audio is copied in chunks and never held in memory whole.
-    /// The audio part comes last: the worker streams it into storage as it arrives.
-    private static func writeMultipart(
-        to url: URL, boundary: String, fields: [(name: String, json: Data)], audio: URL
-    ) throws {
-        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-            throw UploadError.retry("cannot create \(url.path)")
+    /// One part of the file; a part that fails on the way is sent again before the upload gives up.
+    private func sendPart(_ put: URLRequest, body: Data) throws -> Data {
+        var attempt = 1
+        while true {
+            do {
+                return try send(put, body: body)
+            } catch let error as UploadError {
+                if case .permanent = error { throw error }
+                if attempt >= 3 { throw error }
+                attempt += 1
+                Thread.sleep(forTimeInterval: 3)
+            }
         }
-        let out = try FileHandle(forWritingTo: url)
-        defer { try? out.close() }
-        func text(_ string: String) throws { try out.write(contentsOf: Data(string.utf8)) }
-        for field in fields {
-            try text("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(field.name)\"\r\n")
-            try text("Content-Type: application/json\r\n\r\n")
-            try out.write(contentsOf: field.json)
-            try text("\r\n")
-        }
-        try text("--\(boundary)\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"recording.m4a\"\r\n")
-        try text("Content-Type: audio/mp4\r\n\r\n")
-        let input: FileHandle
-        do {
-            input = try FileHandle(forReadingFrom: audio)
-        } catch {
-            throw UploadError.permanent("cannot read the audio: \(error.localizedDescription)")
-        }
-        defer { try? input.close() }
-        while let chunk = try input.read(upToCount: 4 << 20), !chunk.isEmpty {
-            try out.write(contentsOf: chunk)
-        }
-        try text("\r\n--\(boundary)--\r\n")
     }
 
     private func request(_ url: URL, method: String, token: String) -> URLRequest {
@@ -273,7 +286,7 @@ final class Transcriber {
         .networkConnectionLost, .secureConnectionFailed, .appTransportSecurityRequiresSecureConnection,
     ]
 
-    private func send(_ request: URLRequest, file: URL?) throws -> Data {
+    private func send(_ request: URLRequest, body: Data? = nil) throws -> Data {
         let done = DispatchSemaphore(value: 0)
         var result: Result<(Data, HTTPURLResponse), Error> = .failure(URLError(.unknown))
         let handler: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
@@ -284,7 +297,7 @@ final class Transcriber {
             }
             done.signal()
         }
-        let task = file.map { session.uploadTask(with: request, fromFile: $0, completionHandler: handler) }
+        let task = body.map { session.uploadTask(with: request, from: $0, completionHandler: handler) }
             ?? session.dataTask(with: request, completionHandler: handler)
         task.resume()
         done.wait()
@@ -312,7 +325,7 @@ final class Transcriber {
     private func probe(_ base: URL, token: String) -> Bool {
         var request = request(base, method: "GET", token: token)
         request.timeoutInterval = 5
-        return (try? send(request, file: nil)) != nil
+        return (try? send(request)) != nil
     }
 
     // MARK: Helpers

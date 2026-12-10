@@ -55,8 +55,8 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   - `Support.swift`: disk space, flock single instance, main-thread watchdog, Core Audio device-change
     notifications, the distributed-notification command channel.
   - `Transcriber.swift`: after a recording is saved, a job file goes to Application Support/uploads; a
-    serial queue sends one `POST /recording` (multipart: `metadata` = id, start, app, title, length; `ChannelLevels` (dBFS per
-    100 ms for both channels, decoded from the `.m4a`), then the `.m4a` last). Unreachable server: jobs wait, probed every
+    serial queue sends it the way the browser form does: the `.m4a` in parts (`/api/uploads`; a request may carry at most 100 MB), then `complete` with id (`sourceId`), start, app, title, length and `ChannelLevels` (dBFS per
+    100 ms for both channels, decoded from the `.m4a`), then `POST /api/recordings/:id/transcribe`. Unreachable server: jobs wait, probed every
     minute, logged once. Other failures: backoff, give up after 12 into `uploads/failed/`. The worker answers as soon as it has the file; the job is done then.
   - `CLI.swift`: `--diagnose`, `--command`, `--transcribe <file>`, agent registration.
 
@@ -81,7 +81,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
 - Access (`src/auth.ts`): every request needs `Authorization: Bearer <INGEST_TOKEN>` (the app) or a
   Google sign-in session cookie for an email in `ALLOWED_EMAILS` (30 days from the last use, renewed hourly).
   Keep it closed by default: `assets.run_worker_first` makes even the interface's files pass the check.
-- Hono app (`src/index.ts`): `POST /recording` and `GET /` (the app's probe) stay at the root; the JSON API
+- Hono app (`src/index.ts`): `GET /` (the app's probe) stays at the root; the JSON API
   is under `/api`; any other GET is the interface from the `ASSETS` binding (single-page app). The interface
   is `web/` (its own package: React, react-router, Tailwind v4, shadcn/ui components in `web/src/components/ui`),
   built by Vite into `dist/web` (gitignored; `npm run build`, run by `dev` and `deploy`).
@@ -106,13 +106,12 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   one survives a re-upload, `title_edited`). `GET /api/recordings/:id/audio` serves the whole file with Range support. `src/deletion.ts` deletes
   recordings (rows and R2 files) and people (with their library profiles). A profile's registered sample is kept in
   R2 as `voices/<voice id>.aac` (ElevenLabs cannot return it); a website-made profile is cut from a recording.
-- `src/recordings.ts`: upload (the app's `POST /recording`, and the browser form's R2 multipart upload under
+- `src/recordings.ts`: upload (one way for the app and the browser form: an R2 multipart upload under
   `/api/uploads`, `.m4a`/`.qta` (Voice Memos on a Mac)/`.mp4`/`.mov` only), transcription, reading recordings. Transcription runs in the background: the endpoints set `status = transcribing` and start the Workflow `TranscribeWorkflow` (`src/workflow.ts`, binding `TRANSCRIBE`), which calls `transcribeNow` (3 attempts) and ends in `transcribed` or `failed`; nobody waits on an open request. Every recording must carry when the
   call started (`started_at`, ISO 8601 with a zone; `src/time.ts`); it is stored in UTC plus `utc_offset_minutes` (the clock of the place the call was recorded in), and the API answers it on that clock (`2026-12-07T22:34:52+01:00`). The app keeps the offset with the call from its start (`SessionInfo.Call.utcOffsetSeconds`: saving or sending may happen later, in another zone) and sends it from the
   upload job (`Transcriber.Job`); for a file picked by hand, from its name (`Transcriber.job(for:)`). `src/voices.ts`: naming voices, registering
   samples in the speaker library, linking and deleting library profiles. `src/people.ts`: people. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
-  `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. `src/multipart.ts`: streaming parser of the
-  `POST /recording` body (the audio part must be last; it goes to R2 without being buffered). `src/store.ts`: D1,
+  `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. `src/store.ts`: D1,
   linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
   the channel levels, the voice sample: one window of up to a minute from the cleanest monologue, the stored turns). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
   without decoding (Workers have no ffmpeg). Both unit-tested with `node --test` (`npm test`). Short samples

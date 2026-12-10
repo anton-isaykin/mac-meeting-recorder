@@ -1,10 +1,9 @@
 // MeetingRecorder transcription worker (Hono).
 //
-// The macOS app uploads every finished recording here in one request:
-//   POST /recording   multipart/form-data: metadata (JSON), levels (JSON), then the audio (.m4a).
-//                     The audio goes to R2, ElevenLabs transcribes it (speaker diarization matched
-//                     against its speaker library), each voice is linked to a person, and the
-//                     dialogue is stored in D1, printed and returned.
+// The macOS app and the browser form upload a recording the same way, under /api/uploads: the file
+// in parts into R2 (a request may carry at most 100 MB, a long call is more), then the recording is
+// created and its transcription started. ElevenLabs transcribes it in the background (speaker
+// diarization matched against its speaker library) and each voice is linked to a person.
 // The browser interface (web/, built into dist/web and served as static assets after the sign-in
 // check) uses the JSON API under /api: recordings, people, and the voices to name. Naming an unknown
 // voice registers a sample of it in the speaker library, so the next call recognizes it.
@@ -19,7 +18,6 @@ import {
   abortUpload,
   completeUpload,
   listRecordings,
-  receiveRecording,
   recordingAudio,
   recordingDetail,
   renameRecording,
@@ -32,18 +30,14 @@ import { assignSpeaker, deleteProfile, linkProfile, profileSample, voiceSample, 
 
 const HELP = `MeetingRecorder transcription worker
 
-POST   /recording                           multipart/form-data, in this order: "metadata" (JSON: "id", the
-                                            sender's own id for the call; "started_at", when the call
-                                            started, ISO 8601 with its zone; optional "app", "title" and
-                                            "duration_seconds"), "levels" (JSON, optional), "audio" (the
-                                            .m4a, last): stores it and starts transcribing it in the
-                                            background; answers {"id", "status"} at once
-                                            (?force=1 transcribes again even if it was done before)
-POST   /api/uploads                         {"fileName":"call.m4a","startedAt"}: start uploading a file
-                                            (.m4a, .qta, .mp4, .mov); answers the recording's future id
+POST   /api/uploads                         {"fileName":"call.m4a","startedAt","sourceId"}: start uploading
+                                            a file (.m4a, .qta, .mp4, .mov); answers the recording's future
+                                            id. "sourceId" (optional) is the sender's own id for the call:
+                                            sent again, it is the same recording
 PUT    /api/uploads/:id/parts/:n            ?uploadId=...: part n of the file (10 MiB, the last one shorter)
 POST   /api/uploads/:id/complete            {"uploadId","parts":[{partNumber,etag}],"startedAt",
-                                            "durationSeconds","app","title"}: create the recording
+                                            "durationSeconds","app","title","sourceId","levels"}: create
+                                            the recording, not transcribed yet
 DELETE /api/uploads/:id                     ?uploadId=...: give up an upload
 GET    /api/recordings                      list recordings
 GET    /api/recordings/:id                  one recording with its voices and transcript ("transcript": the
@@ -95,7 +89,6 @@ app.onError((error, c) => {
 
 // The app probes GET / to see whether the server is up; a browser gets the interface.
 app.get('/', async (c) => (wantsHtml(c.req.raw) ? await c.env.ASSETS.fetch(c.req.raw) : c.text(HELP)));
-app.post('/recording', async (c) => c.json(await receiveRecording(c.req.raw, c.env, new URL(c.req.url))));
 
 const api = new Hono<HonoEnv>();
 
