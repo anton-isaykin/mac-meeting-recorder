@@ -51,6 +51,9 @@ export interface SpeakerView {
 export const nameKey = (name: string): string =>
   name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
 
+/** What a voice the user chose not to name is called: usually several people under one label. */
+export const SKIPPED_NAME = 'Unknown';
+
 export function displayName(person: { id: string | null; name: string | null; isMe: boolean }, label: string): string {
   if (person.name) return person.name;
   if (person.isMe) return 'Me';
@@ -254,7 +257,7 @@ export async function speakersOf(db: D1Database, recordingId: string): Promise<S
       label: r.label,
       voiceId: r.voice_id,
       personId: r.person_id,
-      name: displayName({ id: r.person_id, name: r.name, isMe }, r.label),
+      name: r.match === 'skipped' ? SKIPPED_NAME : displayName({ id: r.person_id, name: r.name, isMe }, r.label),
       named: r.name !== null,
       isMe,
       match: r.match,
@@ -272,6 +275,7 @@ export const MATCH_NOTES: Record<string, string> = {
   manual: 'named by hand',
   unknown: 'unknown voice',
   minor: 'only a few words',
+  skipped: 'left unnamed by hand',
 };
 
 /** The recording as console text: a header, the voices with their person ids, the dialogue. */

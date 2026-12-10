@@ -98,6 +98,23 @@ async function sampleOf(env: AppEnv, recordingId: string, label: string): Promis
   return words ? sampleSpans(words, label, SAMPLE_MAX_SPEECH_SECONDS, levels) : [];
 }
 
+/**
+ * Leaves an unknown voice unnamed for good (`skip`), or offers it for naming again: for a "voice"
+ * that is several people under one label, which must not become anyone's profile in the speaker
+ * library. It is called "Unknown" in the dialogue and no longer waits for a name.
+ */
+export async function skipSpeaker(env: AppEnv, id: string, label: string, skip: boolean): Promise<{ status: string }> {
+  await requireRecording(env, id);
+  const [from, to] = skip ? ['unknown', 'skipped'] : ['skipped', 'unknown'];
+  const done = await env.DB.prepare(
+    `UPDATE recording_speakers SET match = ?1 WHERE recording_id = ?2 AND label = ?3 AND match = ?4 AND person_id IS NULL AND voice_id IS NULL`,
+  )
+    .bind(to, id, label, from)
+    .run();
+  if (done.meta.changes === 0) throw new HttpError(409, skip ? 'Only a voice that has no name can be left unnamed' : 'This voice was not left unnamed');
+  return { status: skip ? 'Left unnamed: it will not be offered for naming or added to ElevenLabs.' : 'Offered for naming again.' };
+}
+
 type VoiceOutcome =
   /** A new profile of the person is in the speaker library. */
   | { kind: 'registered'; voiceId: string; seconds: number }
@@ -285,7 +302,7 @@ export async function voicesOverview(env: AppEnv) {
      FROM recording_speakers rs
      JOIN recordings r ON r.id = rs.recording_id
      LEFT JOIN people p ON p.id = rs.person_id
-     WHERE rs.match != 'minor' AND (rs.voice_id IS NULL OR rs.match = 'unknown')
+     WHERE rs.match NOT IN ('minor', 'skipped') AND (rs.voice_id IS NULL OR rs.match = 'unknown')
        -- A named voice is only listed while its person has no profile in the speaker library.
        AND (rs.person_id IS NULL OR rs.person_id NOT IN (SELECT person_id FROM voices))
      ORDER BY rs.person_id IS NOT NULL, r.started_at DESC, rs.words DESC`,

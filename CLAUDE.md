@@ -94,6 +94,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   reading and indexing, turns with starts for the player). The word timings are kept so that a voice's sample
   (`sampleSpans`) is worked out whenever it is needed, without paying for another transcription. A voice keeps its
   transcript label; its library profile is `recording_speakers.voice_id`.
+- A voice can be left unnamed by hand (`skipSpeaker`, match `skipped`, shown as "Unknown"): for several people under one label.
 - Naming a voice (`assignSpeaker` in `src/voices.ts`): no profile → registered from its sample; a profile made from
   this very voice and now said to be someone else → the profile moves to that person (`linkProfile`); a profile from
   elsewhere said to be wrong → the voice leaves it and is registered anew. A new name typed for the mic voice while

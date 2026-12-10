@@ -131,6 +131,8 @@ export const api = {
   voices: () => call<VoicesOverview>('GET', '/voices'),
   assignVoice: (recordingId: string, label: string, ref: PersonRef) =>
     call<{ status: string }>('PUT', `/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}`, ref),
+  skipVoice: (recordingId: string, label: string, skip: boolean) =>
+    call<{ status: string }>(skip ? 'POST' : 'DELETE', `/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}/skip`),
   linkProfile: (voiceId: string, ref: PersonRef) => call('PUT', `/profiles/${encodeURIComponent(voiceId)}`, ref),
   deleteProfile: (voiceId: string) => call('DELETE', `/profiles/${encodeURIComponent(voiceId)}`),
   renamePerson: (id: string, name: string) => call('PATCH', `/people/${id}`, { name }),

@@ -43,7 +43,7 @@ CREATE TABLE recording_speakers (
   label TEXT NOT NULL,             -- the voice in the transcript: speaker_N, or the library profile ElevenLabs recognized
   voice_id TEXT,                   -- its profile in the speaker library (recognized, or registered from this recording); NULL: none
   person_id TEXT REFERENCES people (id) ON DELETE SET NULL,
-  match TEXT NOT NULL,             -- 'library', 'enrolled', 'me', 'manual', 'unknown', 'minor'
+  match TEXT NOT NULL,             -- 'library', 'enrolled', 'me', 'manual', 'unknown', 'minor', 'skipped'
   mic_share REAL,                  -- share of this voice's speech that was on the microphone channel
   words INTEGER NOT NULL,
   seconds REAL NOT NULL,

@@ -127,12 +127,23 @@ function UnknownTable({ fragments, people, onDone }: { fragments: Fragment[]; pe
               <RecordingCell fragment={f} />
               <TableCell className="text-right tabular-nums">{duration(f.seconds)}</TableCell>
               <TableCell>
-                <PersonPicker
-                  people={people}
-                  action="Name"
-                  label={`Who is ${where}`}
-                  onSubmit={async (ref) => onDone((await api.assignVoice(f.recordingId, f.label, ref)).status)}
-                />
+                <div className="flex items-center gap-1">
+                  <PersonPicker
+                    people={people}
+                    action="Name"
+                    label={`Who is ${where}`}
+                    onSubmit={async (ref) => onDone((await api.assignVoice(f.recordingId, f.label, ref)).status)}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    title="Several people under one label, or nobody worth naming: stop offering this voice"
+                    onClick={async () => onDone((await api.skipVoice(f.recordingId, f.label, true)).status)}
+                  >
+                    Skip
+                  </Button>
+                </div>
               </TableCell>
             </TableRow>
           );

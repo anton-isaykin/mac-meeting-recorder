@@ -199,6 +199,7 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
   if (speakers.length === 0) return null;
   const assign = async (s: Speaker, ref: Parameters<typeof api.assignVoice>[2]) =>
     onNamed((await api.assignVoice(recording.id, s.label, ref)).status);
+  const skip = async (s: Speaker, on: boolean) => onNamed((await api.skipVoice(recording.id, s.label, on)).status);
   return (
     <Section title="Voices">
       <Table>
@@ -222,7 +223,7 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
                 <TableCell className="pr-0">
                   <PlayButton src={sampleUrl(recording.id, s.label)} label={s.name} />
                 </TableCell>
-                <TableCell className={cn('font-medium', s.match === 'unknown' && 'text-muted-foreground')} title={s.label}>
+                <TableCell className={cn('font-medium', (s.match === 'unknown' || s.match === 'skipped') && 'text-muted-foreground')} title={s.label}>
                   {s.name}
                   {s.isMe && s.named && (
                     <Badge variant="outline" className="ml-2 font-normal">
@@ -236,14 +237,32 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
                 <TableCell className="hidden text-right tabular-nums sm:table-cell">{s.words}</TableCell>
                 <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(s.seconds)}</TableCell>
                 <TableCell>
-                  {s.voiceId === null && s.personId === null && (
-                    <PersonPicker
-                      key={s.name}
-                      people={people}
-                      action="Name"
-                      label={`Who is ${s.name}`}
-                      onSubmit={(ref) => assign(s, ref)}
-                    />
+                  {s.match === 'skipped' && (
+                    <Button type="button" variant="ghost" size="sm" onClick={() => skip(s, false)}>
+                      Name it after all
+                    </Button>
+                  )}
+                  {s.match !== 'skipped' && s.voiceId === null && s.personId === null && (
+                    <div className="flex items-center gap-1">
+                      <PersonPicker
+                        key={s.name}
+                        people={people}
+                        action="Name"
+                        label={`Who is ${s.name}`}
+                        onSubmit={(ref) => assign(s, ref)}
+                      />
+                      {s.match === 'unknown' && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          title="Several people under one label, or nobody worth naming: stop offering this voice"
+                          onClick={() => skip(s, true)}
+                        >
+                          Skip
+                        </Button>
+                      )}
+                    </div>
                   )}
                   {s.voiceId === null && s.personId !== null && (
                     <AddToElevenLabs
@@ -303,7 +322,7 @@ function Dialogue({ recording, onSeek }: { recording: RecordingDetail; onSeek: (
   if (recording.dialogue.length === 0) {
     return <Muted>{recording.transcript === null ? 'Not transcribed yet.' : 'No speech recognized.'}</Muted>;
   }
-  const unknown = new Set(recording.speakers.filter((s) => s.match === 'unknown').map((s) => s.label));
+  const unknown = new Set(recording.speakers.filter((s) => s.match === 'unknown' || s.match === 'skipped').map((s) => s.label));
   return (
     <Table bare className="leading-6">
       <TableBody>

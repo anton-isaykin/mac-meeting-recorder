@@ -78,6 +78,7 @@ export const MATCH_LABELS: Record<string, string> = {
   manual: 'Named',
   unknown: 'Not named',
   minor: 'Short remarks',
+  skipped: 'Left unnamed',
 };
 
 export const MATCH_HINTS: Record<string, string> = {
@@ -87,6 +88,7 @@ export const MATCH_HINTS: Record<string, string> = {
   manual: 'Named here, not added to ElevenLabs',
   unknown: 'ElevenLabs did not recognize this voice',
   minor: 'Never speaks 4 seconds in one piece: possibly several people',
+  skipped: 'You left this voice unnamed: it is not offered for naming and not added to ElevenLabs',
 };
 
 /** A short form of an error from the server; the whole text goes into a tooltip. */

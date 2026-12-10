@@ -26,7 +26,7 @@ import {
   transcriptResult,
   uploadPart,
 } from './recordings.ts';
-import { assignSpeaker, deleteProfile, linkProfile, profileSample, voiceSample, voicesOverview } from './voices.ts';
+import { assignSpeaker, deleteProfile, linkProfile, profileSample, skipSpeaker, voiceSample, voicesOverview } from './voices.ts';
 
 const HELP = `MeetingRecorder transcription worker
 
@@ -51,6 +51,8 @@ GET    /api/recordings/:id/speakers/:label/sample
                                             the audio of one voice (audio/aac)
 PUT    /api/recordings/:id/speakers/:label  {"personId":"per_..."} or {"name":"Maria Ivanova"}: who this voice is;
                                             an unknown voice (speaker_N) is registered in the speaker library
+POST   /api/recordings/:id/speakers/:label/skip   leave an unknown voice unnamed (several people under one label);
+                                            DELETE takes that back
 GET    /api/people                          everyone heard so far, with their speaker library profiles
 PATCH  /api/people/:id                      {"name":"Maria Ivanova"}: rename
 DELETE /api/people/:id                      delete the person and their speaker library profiles
@@ -105,6 +107,8 @@ api.delete('/recordings/:id', async (c) => c.json(await deleteRecording(c.env, r
 api.get('/recordings/:id/audio', (c) => recordingAudio(c.env, recordingId(c.req.param('id')), c.req.raw));
 api.post('/recordings/:id/transcribe', async (c) => c.json(await transcribeRecording(c.env, recordingId(c.req.param('id')), new URL(c.req.url))));
 api.get('/recordings/:id/speakers/:label/sample', (c) => voiceSample(c.env, recordingId(c.req.param('id')), c.req.param('label')));
+api.post('/recordings/:id/speakers/:label/skip', async (c) => c.json(await skipSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'), true)));
+api.delete('/recordings/:id/speakers/:label/skip', async (c) => c.json(await skipSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'), false)));
 api.put('/recordings/:id/speakers/:label', async (c) => {
   const ref = personRef(await readJson(c.req.raw));
   return c.json(await assignSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'), ref, new URL(c.req.url)));
