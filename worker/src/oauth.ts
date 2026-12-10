@@ -1,6 +1,6 @@
 // OAuth for the MCP server: Claude, ChatGPT and other MCP clients connect to /mcp with a token this
-// worker issues (OAuth 2.1 with PKCE, @cloudflare/workers-oauth-provider, its records in the OAUTH_KV
-// namespace). A client registers itself (dynamic registration, or a Client ID Metadata Document),
+// worker issues (OAuth 2.1 with PKCE, @cloudflare/workers-oauth-provider; its records are in D1, the
+// table oauth_kv, see oauthStore.ts). A client registers itself (dynamic registration, or a Client ID Metadata Document),
 // sends the user to /oauth/authorize, which needs the same Google sign-in as the interface, and shows
 // what the client asks for; on "Allow" the client gets tokens for /mcp alone, read-only. A token
 // lasts an hour and is refreshed; the grant lasts 30 days from its last use. The app's bearer token
@@ -17,22 +17,30 @@ import { isIngestToken } from './auth.ts';
 import type { AppEnv } from './http.ts';
 import { handleMcp } from './mcp.ts';
 import type { McpProps } from './mcp.ts';
+import { d1KeyValue } from './oauthStore.ts';
 
 export const MCP_PATH = '/mcp';
 /** The one scope: read the recordings, people and transcripts. */
 export const READ_SCOPE = 'recordings:read';
 const GRANT_IDLE_SECONDS = 30 * 24 * 3600;
 
+/** What the library is given: the bindings, and its store (a key-value view of D1). */
+export type ProviderEnv = AppEnv & { OAUTH_KV: KVNamespace };
 /** The environment of the interface's handlers: the library adds its helpers. */
-export type OAuthEnv = AppEnv & { OAUTH_PROVIDER: OAuthHelpers };
+export type OAuthEnv = ProviderEnv & { OAUTH_PROVIDER: OAuthHelpers };
+
+/** The bindings with the library's store added. */
+export function withOAuthStore(env: AppEnv): ProviderEnv {
+  return { ...env, OAUTH_KV: d1KeyValue(env.DB) };
+}
 
 /**
  * The worker's entry: /mcp with its token check, the OAuth endpoints, and everything else passed on
  * to `app`. One per origin, since the resource's URL is part of every token (localhost under wrangler dev).
  */
-export function oauthProvider(origin: string, app: ExportedHandler<AppEnv>): OAuthProvider<AppEnv> {
+export function oauthProvider(origin: string, app: ExportedHandler<ProviderEnv>): OAuthProvider<ProviderEnv> {
   const resource = `${origin}${MCP_PATH}`;
-  return new OAuthProvider<AppEnv>({
+  return new OAuthProvider<ProviderEnv>({
     apiRoute: MCP_PATH,
     apiHandler: {
       fetch: (request, env, ctx) => handleMcp(request, env, (ctx as unknown as { props?: McpProps }).props),

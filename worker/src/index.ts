@@ -15,7 +15,7 @@ import { deletePerson, deleteRecording } from './deletion.ts';
 import { HttpError, personRef, readJson } from './http.ts';
 import { isId } from './ids.ts';
 import type { AppEnv } from './http.ts';
-import { answerConsent, oauthProvider, showConsent } from './oauth.ts';
+import { answerConsent, oauthProvider, showConsent, withOAuthStore } from './oauth.ts';
 import type { OAuthEnv } from './oauth.ts';
 import { listPeople, mergePerson, renamePerson } from './people.ts';
 import {
@@ -165,7 +165,7 @@ export default {
     const origin = new URL(request.url).origin;
     let provider = providers.get(origin);
     if (!provider) providers.set(origin, (provider = oauthProvider(origin, { fetch: (r, e, x) => app.fetch(r, e, x) })));
-    return provider.fetch(request, env, ctx);
+    return provider.fetch(request, withOAuthStore(env), ctx);
   },
 } satisfies ExportedHandler<AppEnv>;
 export { TranscribeWorkflow } from './workflow.ts';

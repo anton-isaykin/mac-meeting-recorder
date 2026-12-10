@@ -8,9 +8,8 @@ library, so the next call recognizes them. The worker is a [Hono](https://hono.d
 interface (`web/`) is a small React app with [shadcn/ui](https://ui.shadcn.com) components, built
 by Vite into `dist/web` and served as Workers static assets. It is deployed as `mac-meeting-recorder` on the Cloudflare account
 `37863d8a0916ceea23ac3152e73b3ce6`, served only at `https://mr.isaykin.com` (no `*.workers.dev`
-address, no preview URLs), with the D1 database `meeting-recordings`, the R2 bucket
-`meeting-recorder` and the KV namespace `mac-meeting-recorder-oauth` (the MCP server's OAuth
-records). It also runs locally with `wrangler dev`. At `/mcp` it is an MCP server, so Claude,
+address, no preview URLs), with the D1 database `meeting-recordings` and the R2 bucket
+`meeting-recorder`. It also runs locally with `wrangler dev`. At `/mcp` it is an MCP server, so Claude,
 ChatGPT and other MCP clients can read the calls and their transcripts.
 
 ## Access
@@ -112,8 +111,10 @@ both eras of the protocol: clients that open with `initialize` (2025-11-25 and o
 of 2026-07-28 (`server/discover`, the version in every request).
 
 Clients get in with OAuth 2.1 (`src/oauth.ts`, on
-[`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider), its
-records in KV `OAUTH_KV`). A client registers itself (`POST /oauth/register`, or a Client ID
+[`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider)). The
+library keeps its records in a key-value store; `src/oauthStore.ts` gives it the D1 table
+`oauth_kv` for that, so clients, grants and tokens (tokens and secrets only as hashes) are in the
+same database as everything else. A client registers itself (`POST /oauth/register`, or a Client ID
 Metadata Document, as ChatGPT does) and sends the user to `/oauth/authorize`, which needs the same
 Google sign-in as the interface and shows what the client asks for; on Allow it gets a token for
 `/mcp` alone (scope `recordings:read`). A token lasts an hour and is refreshed; the grant ends after
@@ -270,7 +271,7 @@ the same names (`npm run secrets` uploads `.dev.vars`):
 ## Develop
 
 ```bash
-npm test            # unit tests: dialogue logic, .m4a cutting, sessions, MCP filters (node --test)
+npm test            # unit tests: dialogue logic, .m4a cutting, sessions, MCP filters, OAuth store (node --test)
 npm run typecheck   # regenerates worker-configuration.d.ts, then tsc for the worker and web/
 npm run build       # builds the interface into dist/web
 ```
@@ -282,7 +283,8 @@ npm run deploy      # builds the interface, applies new D1 migrations remotely, 
 npm run secrets     # uploads every secret from .dev.vars
 ```
 
-The schema is a single migration (`migrations/0001_schema.sql`) that starts from nothing. Deploying
+The schema is `migrations/0001_schema.sql`, which starts from nothing, plus `0002_oauth.sql` (the
+MCP server's OAuth records). Deploying 0001
 it over a database of an earlier version drops what was there; the files that version kept in R2
 (`audio/`, `levels/`, `transcripts/`, `samples/`) are no longer used and can be deleted from the
 bucket. Profiles in the ElevenLabs speaker library stay, and show up on the Voices page to be

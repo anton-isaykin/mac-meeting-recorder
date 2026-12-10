@@ -85,8 +85,8 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   is under `/api`; any other GET is the interface from the `ASSETS` binding (single-page app). The interface
   is `web/` (its own package: React, react-router, Tailwind v4, shadcn/ui components in `web/src/components/ui`),
   built by Vite into `dist/web` (gitignored; `npm run build`, run by `dev` and `deploy`).
-- Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings, recording_speakers, voices = ElevenLabs speaker library profiles; the schema is the single
-  `migrations/0001_schema.sql`, which starts from nothing; applied by `npm run dev`), R2 `FILES`
+- Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings, recording_speakers, voices = ElevenLabs speaker library profiles, oauth_kv = the MCP server's OAuth records; the schema is
+  `migrations/0001_schema.sql`, which starts from nothing, plus `0002_oauth.sql`; applied by `npm run dev`), R2 `FILES`
   (`recordings/<rec id>/audio`, `recordings/<rec id>/levels.json`, `recordings/<rec id>/transcript.json`, `voices/<voice id>.aac`). Local state: `.wrangler/state/`.
 - The transcript has one copy, in R2, not in D1: `recordings/<rec id>/transcript.json`, every word as
   `[voice label, start, end, text]` (a sound event has label `null`), without names. It is never rewritten; reading
@@ -107,7 +107,8 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   `list_people`, `get_transcript` (plain `Name: words` turns, no timings). Stateless Streamable HTTP, JSON answers only;
   both protocol eras (`initialize` up to 2025-11-25, and 2026-07-28 with `server/discover`). Access (`src/oauth.ts`):
   OAuth 2.1 from `@cloudflare/workers-oauth-provider`, which wraps the whole worker (the Hono app is its default
-  handler) and keeps clients, grants and tokens in KV `OAUTH_KV` (namespace `mac-meeting-recorder-oauth`); its consent
+  handler). It is written for a KV namespace; `src/oauthStore.ts` hands it one backed by the D1 table `oauth_kv`
+  (get, put with expiry and metadata, delete, list by prefix), so clients, grants and tokens live in D1. Its consent
   page `/oauth/authorize` sits behind the Google sign-in; `INGEST_TOKEN` also works at `/mcp`. The interface's MCP tab is
   `/connect` (not `/mcp`, which is the server). `compatibility_flags: global_fetch_strictly_public` is for its client
   metadata fetches.

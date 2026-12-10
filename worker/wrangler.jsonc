@@ -21,8 +21,6 @@
       "migrations_dir": "migrations"
     }
   ],
-  // OAuth clients, grants and tokens of the MCP server (src/oauth.ts); written by the library.
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "abecc8cc18b74261aaaee8238729c935" }],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "meeting-recorder" }],
   // Transcribes a recording in the background (src/workflow.ts).
   "workflows": [{ "name": "transcribe-recording", "binding": "TRANSCRIBE", "class_name": "TranscribeWorkflow" }],
