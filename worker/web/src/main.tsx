@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router';
 import { Layout } from '@/components/Layout';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { ConnectPage } from '@/pages/ConnectPage';
 import { PeoplePage } from '@/pages/PeoplePage';
 import { RecordingPage } from '@/pages/RecordingPage';
 import { RecordingsPage } from '@/pages/RecordingsPage';
@@ -27,6 +28,8 @@ createRoot(document.getElementById('root')!).render(
           <Route path="upload" element={<UploadPage />} />
           <Route path="voices" element={<VoicesPage />} />
           <Route path="people" element={<PeoplePage />} />
+          {/* Not /mcp: that is the MCP server itself. */}
+          <Route path="connect" element={<ConnectPage />} />
         </Route>
       </Routes>
     </BrowserRouter>

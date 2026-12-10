@@ -27,8 +27,11 @@ const GOOGLE_TOKEN = 'https://oauth2.googleapis.com/token';
 
 const encoder = new TextEncoder();
 
-/** What authenticate decided: answer with `response`, or go on (and set `renew` as a cookie, if any). */
-export type AuthResult = { response: Response } | { response: null; renew: string | null };
+/**
+ * What authenticate decided: answer with `response`, or go on (and set `renew` as a cookie, if any).
+ * `email` is who signed in with Google; null for the app's bearer token.
+ */
+export type AuthResult = { response: Response } | { response: null; renew: string | null; email: string | null };
 
 /**
  * Answers /auth/* and refuses requests that are not signed in. Otherwise the request may go on to
@@ -44,7 +47,7 @@ export async function authenticate(request: Request, env: AuthEnv): Promise<Auth
 
   const bearer = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
   if (bearer !== undefined) {
-    if (env.INGEST_TOKEN && safeEqual(bearer, env.INGEST_TOKEN)) return { response: null, renew: null };
+    if (isIngestToken(bearer, env)) return { response: null, renew: null, email: null };
     return { response: json({ error: 'Wrong bearer token' }, 401) };
   }
   const session = readCookie(request, SESSION_COOKIE);
@@ -55,7 +58,7 @@ export async function authenticate(request: Request, env: AuthEnv): Promise<Auth
       const renew = needsRenewal(verified.expiresAt, now)
         ? cookie(url, SESSION_COOKIE, await signSession(verified.email, env.SESSION_SECRET, now + SESSION_SECONDS * 1000), '/', SESSION_SECONDS)
         : null;
-      return { response: null, renew };
+      return { response: null, renew, email: verified.email };
     }
   }
 
@@ -137,6 +140,11 @@ async function finishLogin(request: Request, url: URL, env: AuthEnv): Promise<Re
 }
 
 // MARK: Pure helpers (unit-tested)
+
+/** Whether `token` is the app's bearer token. */
+export function isIngestToken(token: string, env: AuthEnv): boolean {
+  return !!env.INGEST_TOKEN && safeEqual(token, env.INGEST_TOKEN);
+}
 
 /** The verified email of a Google ID token's claims, or null if they are not acceptable. */
 export function emailFromIdToken(idToken: string, clientId: string, now: number): string | null {

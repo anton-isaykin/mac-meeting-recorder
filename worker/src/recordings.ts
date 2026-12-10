@@ -362,7 +362,7 @@ export async function listRecordings(env: AppEnv) {
  */
 export async function recordingDetail(env: AppEnv, id: string) {
   const recording = await requireRecording(env, id);
-  const [speakers, words] = await Promise.all([speakersOf(env.DB, id), storedWords(env.FILES, id)]);
+  const [speakers, words, audio] = await Promise.all([speakersOf(env.DB, id), storedWords(env.FILES, id), env.FILES.head(audioKey(id))]);
   const dialogue = dialogueOf(words ?? [], speakers);
   return {
     id: recording.id,
@@ -370,6 +370,8 @@ export async function recordingDetail(env: AppEnv, id: string) {
     app: recording.app,
     startedAt: localStart(recording.started_at, recording.utc_offset_minutes),
     durationSeconds: recording.duration_seconds,
+    /** The size of the audio file, in bytes; null when the file is missing. */
+    audioBytes: audio?.size ?? null,
     status: recording.status,
     error: recording.error,
     language: recording.language,

@@ -10,7 +10,7 @@ import { leanAudio } from '@/lib/reencode';
 import { DROPPED, takeDropped } from '@/lib/dropped';
 import { guessStart, mediaDuration } from '@/lib/fileStart';
 import type { StartGuess } from '@/lib/fileStart';
-import { duration } from '@/lib/format';
+import { duration, fileSize } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { DEFAULT_ZONE, ZONES, wallTime, zoneLabel, zoneWithOffset, zonedIso, zonedToUtc } from '@/lib/zones';
 import type { ZoneOption } from '@/lib/zones';
@@ -300,9 +300,6 @@ function Elsewhere({ ms, zone }: { ms: number; zone: string }) {
   return <p>Same moment: {others.join(' · ')}</p>;
 }
 
-function fileSize(bytes: number): string {
-  return bytes < 1_048_576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`;
-}
 
 function shortDay(isoDate: string): string {
   return new Date(`${isoDate}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });

@@ -6,11 +6,11 @@ export type AppEnv = Env & AuthEnv;
 
 /** An error that becomes `{"error": message}` with this status. */
 export class HttpError extends Error {
-  constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 411 | 413 | 415 | 422 | 500 | 502 | 503,
-    message: string,
-  ) {
+  // A plain field, not a parameter property: `node --test` only strips types.
+  readonly status: 400 | 401 | 403 | 404 | 409 | 411 | 413 | 415 | 422 | 500 | 502 | 503;
+  constructor(status: HttpError['status'], message: string) {
     super(message);
+    this.status = status;
   }
 }
 

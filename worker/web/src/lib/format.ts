@@ -91,6 +91,11 @@ export const MATCH_HINTS: Record<string, string> = {
   skipped: 'You left this voice unnamed: it is not offered for naming and not added to ElevenLabs',
 };
 
+/** "12.3 MB" or "340 KB". */
+export function fileSize(bytes: number): string {
+  return bytes < 1_048_576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`;
+}
+
 /** A short form of an error from the server; the whole text goes into a tooltip. */
 export function shortError(message: string): string {
   const cut = message.search(/[:{]\s*[{"]/);

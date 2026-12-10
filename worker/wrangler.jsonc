@@ -5,6 +5,8 @@
   "account_id": "37863d8a0916ceea23ac3152e73b3ce6",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  // Outgoing fetches reach only public addresses: the OAuth library fetches clients' metadata documents.
+  "compatibility_flags": ["global_fetch_strictly_public"],
   // Reachable only on its own domain: no *.workers.dev address and no preview URLs.
   "workers_dev": false,
   "preview_urls": false,
@@ -19,6 +21,8 @@
       "migrations_dir": "migrations"
     }
   ],
+  // OAuth clients, grants and tokens of the MCP server (src/oauth.ts); written by the library.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "abecc8cc18b74261aaaee8238729c935" }],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "meeting-recorder" }],
   // Transcribes a recording in the background (src/workflow.ts).
   "workflows": [{ "name": "transcribe-recording", "binding": "TRANSCRIBE", "class_name": "TranscribeWorkflow" }],

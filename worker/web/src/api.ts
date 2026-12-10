@@ -42,6 +42,8 @@ export interface RecordingDetail {
   language: string | null;
   /** What transcribing it cost, in US dollars; null when unknown. */
   transcriptionCostUsd: number | null;
+  /** The size of the audio file, in bytes; null when the file is missing. */
+  audioBytes: number | null;
   transcript: string | null;
   /** Turns of the dialogue; `start` is in seconds from the beginning of the recording. */
   dialogue: { label: string; name: string; text: string; start: number }[];

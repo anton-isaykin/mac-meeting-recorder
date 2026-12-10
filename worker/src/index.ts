@@ -7,12 +7,16 @@
 // The browser interface (web/, built into dist/web and served as static assets after the sign-in
 // check) uses the JSON API under /api: recordings, people, and the voices to name. Naming an unknown
 // voice registers a sample of it in the speaker library, so the next call recognizes it.
+// /mcp is an MCP server over the same data, read-only, for Claude, ChatGPT and other clients; they
+// connect with OAuth (src/oauth.ts) after the same Google sign-in.
 import { Hono } from 'hono';
 import { authenticate } from './auth.ts';
 import { deletePerson, deleteRecording } from './deletion.ts';
 import { HttpError, personRef, readJson } from './http.ts';
 import { isId } from './ids.ts';
 import type { AppEnv } from './http.ts';
+import { answerConsent, oauthProvider, showConsent } from './oauth.ts';
+import type { OAuthEnv } from './oauth.ts';
 import { listPeople, mergePerson, renamePerson } from './people.ts';
 import {
   abortUpload,
@@ -63,11 +67,16 @@ GET    /api/profiles/:voiceId/sample        what a library profile sounds like (
 DELETE /api/profiles/:voiceId               delete a profile from the speaker library
 GET    /auth/logout                         sign out of the browser session
 
+POST   /mcp                                 the MCP server (Streamable HTTP, read-only tools: list_calls,
+                                            list_people, get_transcript). Clients connect with OAuth:
+                                            /.well-known/oauth-protected-resource, /oauth/register,
+                                            /oauth/authorize (after the Google sign-in), /oauth/token
+
 Every request needs "Authorization: Bearer <INGEST_TOKEN>" or a Google sign-in (/auth/login).
 In a browser, / opens the interface.
 `;
 
-type HonoEnv = { Bindings: AppEnv };
+type HonoEnv = { Bindings: OAuthEnv; Variables: { email: string | null } };
 
 const app = new Hono<HonoEnv>();
 
@@ -76,6 +85,7 @@ const app = new Hono<HonoEnv>();
 app.use('*', async (c, next) => {
   const auth = await authenticate(c.req.raw, c.env);
   if (auth.response) return auth.response;
+  c.set('email', auth.email);
   await next();
   if (auth.renew) {
     c.res = new Response(c.res.body, c.res);
@@ -91,6 +101,10 @@ app.onError((error, c) => {
 
 // The app probes GET / to see whether the server is up; a browser gets the interface.
 app.get('/', async (c) => (wantsHtml(c.req.raw) ? await c.env.ASSETS.fetch(c.req.raw) : c.text(HELP)));
+
+// Whether an MCP client may connect: the consent page (see oauth.ts).
+app.get('/oauth/authorize', (c) => showConsent(c.req.raw, c.env, c.get('email')));
+app.post('/oauth/authorize', (c) => answerConsent(c.req.raw, c.env, c.get('email')));
 
 const api = new Hono<HonoEnv>();
 
@@ -144,7 +158,16 @@ app.route('/api', api);
 app.get('*', (c) => c.env.ASSETS.fetch(c.req.raw));
 app.all('*', (c) => c.json({ error: `No route for ${c.req.method} ${c.req.path}. GET / lists the endpoints.` }, 404));
 
-export default app;
+// /mcp and the OAuth endpoints first (oauth.ts); everything else goes to `app`.
+const providers = new Map<string, ReturnType<typeof oauthProvider>>();
+export default {
+  fetch(request, env, ctx) {
+    const origin = new URL(request.url).origin;
+    let provider = providers.get(origin);
+    if (!provider) providers.set(origin, (provider = oauthProvider(origin, { fetch: (r, e, x) => app.fetch(r, e, x) })));
+    return provider.fetch(request, env, ctx);
+  },
+} satisfies ExportedHandler<AppEnv>;
 export { TranscribeWorkflow } from './workflow.ts';
 
 function wantsHtml(request: Request): boolean {

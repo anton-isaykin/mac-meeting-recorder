@@ -13,6 +13,7 @@ export function Layout() {
     { to: '/', label: 'Recordings', end: true },
     { to: '/voices', label: 'Voices', count: unknown },
     { to: '/people', label: 'People' },
+    { to: '/connect', label: 'MCP' },
   ];
   return (
     <div className="min-h-screen">
