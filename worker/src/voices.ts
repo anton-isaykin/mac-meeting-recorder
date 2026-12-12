@@ -53,6 +53,9 @@ export async function assignSpeaker(env: AppEnv, id: string, label: string, ref:
   } else if (speaker.voice_id !== null && speaker.profile_person !== null && speaker.profile_recording === id && speaker.match === 'enrolled') {
     await linkProfile(env, speaker.voice_id, { personId });
     outcome = { kind: 'moved', voiceId: speaker.voice_id };
+  } else if (speaker.match === 'minor') {
+    // Too little speech for a profile: the name holds in this recording only, and the voice stays minor.
+    outcome = { kind: 'short' };
   } else {
     outcome = await registerVoice(env, id, label, personId);
   }
@@ -60,7 +63,7 @@ export async function assignSpeaker(env: AppEnv, id: string, label: string, ref:
   // has this person's voice and refused a second, too similar profile.
   const keeps = outcome.kind === 'kept' || outcome.kind === 'moved';
   const voiceId = keeps ? speaker.voice_id : outcome.kind === 'registered' || outcome.kind === 'known' ? outcome.voiceId : null;
-  const match = keeps && speaker.match !== 'unknown' && speaker.match !== 'me' ? speaker.match : outcome.kind === 'registered' ? 'enrolled' : 'manual';
+  const match = speaker.match === 'minor' ? 'minor' : keeps && speaker.match !== 'unknown' && speaker.match !== 'me' ? speaker.match : outcome.kind === 'registered' ? 'enrolled' : 'manual';
   await env.DB.batch([
     env.DB.prepare(`UPDATE recording_speakers SET voice_id = ?, person_id = ?, match = ? WHERE recording_id = ? AND label = ?`).bind(
       voiceId,
@@ -121,17 +124,19 @@ export async function skipSpeaker(env: AppEnv, id: string, label: string, skip: 
 /**
  * Takes the name off a voice that was named by hand and has no profile in the speaker library
  * (the library refused it as too similar to somebody, or it is too short): it is unknown again.
+ * A voice of short remarks (`minor`) stays one.
  */
 export async function unnameSpeaker(env: AppEnv, id: string, label: string): Promise<{ status: string }> {
   await requireRecording(env, id);
   const [done] = await env.DB.batch([
     env.DB.prepare(
-      `UPDATE recording_speakers SET match = 'unknown', person_id = NULL WHERE recording_id = ?1 AND label = ?2 AND match = 'manual' AND voice_id IS NULL`,
+      `UPDATE recording_speakers SET match = CASE WHEN match = 'minor' THEN 'minor' ELSE 'unknown' END, person_id = NULL
+       WHERE recording_id = ?1 AND label = ?2 AND match IN ('manual', 'minor') AND person_id IS NOT NULL AND voice_id IS NULL`,
     ).bind(id, label),
     removeOrphansStatement(env.DB),
   ]);
   if (done.meta.changes === 0) throw new HttpError(409, 'Only a voice named by hand that has no profile in ElevenLabs can lose its name');
-  return { status: 'The name is taken off: the voice is unknown again.' };
+  return { status: 'The name is taken off the voice.' };
 }
 
 type VoiceOutcome =
@@ -162,7 +167,7 @@ function outcomeNote(outcome: VoiceOutcome, voiceName: string, personName: strin
           'If that profile is wrong, delete it under ElevenLabs profiles on the Voices page and name the voice again',
       );
     case 'short':
-      return say(`not added to ElevenLabs: less than ${SAMPLE_MIN_SPEECH_SECONDS} s of this voice speaking alone`);
+      return say(`not added to ElevenLabs: less than ${SAMPLE_MIN_SPEECH_SECONDS} s of this voice speaking alone, so the name holds in this recording only`);
     case 'moved':
       return say(`the ElevenLabs profile made from this voice (${outcome.voiceId}) is theirs now, in every recording it was recognized in`);
     case 'kept':

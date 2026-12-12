@@ -48,7 +48,7 @@ export async function mergePerson(env: AppEnv, personId: string, into: string) {
 
   await env.DB.batch([
     env.DB.prepare(
-      `UPDATE recording_speakers SET person_id = ?, match = CASE WHEN match IN ('library', 'enrolled') THEN match ELSE 'manual' END
+      `UPDATE recording_speakers SET person_id = ?, match = CASE WHEN match IN ('library', 'enrolled', 'minor') THEN match ELSE 'manual' END
        WHERE person_id = ?`,
     ).bind(into, personId),
     // The profiles stay in the speaker library and now mean the other person.

@@ -196,7 +196,7 @@ function TranscriptionState({ recording }: { recording: RecordingDetail }) {
 }
 
 function Voices({ recording, people, onNamed }: { recording: RecordingDetail; people: Person[]; onNamed: (status: string) => void }) {
-  const speakers = recording.speakers.filter((s) => s.match !== 'minor');
+  const speakers = recording.speakers;
   if (speakers.length === 0) return null;
   const assign = async (s: Speaker, ref: Parameters<typeof api.assignVoice>[2]) =>
     onNamed((await api.assignVoice(recording.id, s.label, ref)).status);
@@ -222,9 +222,10 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
             return (
               <TableRow key={s.label}>
                 <TableCell className="pr-0">
-                  <PlayButton src={sampleUrl(recording.id, s.label)} label={s.name} />
+                  {/* A voice of short remarks has no piece long enough to be a sample. */}
+                  {s.match !== 'minor' && <PlayButton src={sampleUrl(recording.id, s.label)} label={s.name} />}
                 </TableCell>
-                <TableCell className={cn('font-medium', (s.match === 'unknown' || s.match === 'skipped') && 'text-muted-foreground')} title={s.label}>
+                <TableCell className={cn('font-medium', (s.match === 'unknown' || s.match === 'skipped' || (s.match === 'minor' && s.personId === null)) && 'text-muted-foreground')} title={s.label}>
                   {s.name}
                   {s.isMe && s.named && (
                     <Badge variant="outline" className="ml-2 font-normal">
@@ -269,17 +270,17 @@ function Voices({ recording, people, onNamed }: { recording: RecordingDetail; pe
                   {s.voiceId === null && s.personId !== null && (
                     <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5">
                       <AddToElevenLabs
-                        tooShort={s.seconds < recording.minSpeechSeconds}
+                        tooShort={s.match === 'minor' || s.seconds < recording.minSpeechSeconds}
                         onAdd={() => assign(s, { personId: s.personId! })}
                       />
-                      {s.match === 'manual' && (
+                      {(s.match === 'manual' || s.match === 'minor') && (
                         <>
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
                             className="h-7 shrink-0 px-2"
-                            title="Take the name off: the voice is unknown again"
+                            title="Take the name off this voice"
                             onClick={async () => onNamed((await api.unnameVoice(recording.id, s.label)).status)}
                           >
                             Remove name
