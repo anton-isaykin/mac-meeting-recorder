@@ -24,8 +24,9 @@ struct MicUser: Equatable {
 struct AudioActivity {
     /// Processes recording from an input device.
     var micUsers: [MicUser] = []
-    /// Bundle IDs of the apps (as in `MicUser.preferredBundleID`) whose audio output is running.
-    var playingApps: Set<String> = []
+    /// Audio process objects whose output is running (not necessarily making sound), each with the
+    /// bundle ID of the app that owns it (as in `MicUser.preferredBundleID`).
+    var playing: [AudioObjectID: String] = [:]
 }
 
 /// Watches which apps use the microphone (and which play audio). Polls once a second and also
@@ -84,7 +85,7 @@ final class MicMonitor {
             let bundleID = CA.readString(object, kAudioProcessPropertyBundleID) ?? ""
             let app = AppResolver.owningApp(pid: pid, bundleID: bundleID)
             if runningOutput != 0 {
-                activity.playingApps.insert(app.bundleID ?? bundleID)
+                activity.playing[object] = app.bundleID ?? bundleID
             }
             guard runningInput != 0 else { continue }
             let devices = (try? CA.readArray(object, kAudioProcessPropertyDevices,

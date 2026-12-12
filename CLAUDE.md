@@ -29,15 +29,21 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
     `kAudioProcessPropertyIsRunningInput` and classifies each process (ignore list,
     always-record list, otherwise "regular app = call"). `AppResolver` maps helpers to the owning app
     (it uses the private `responsibility_get_pid_responsible_for_pid` through dlsym, with fallbacks).
-  - `CallRecorder.swift`: state machine (idle, recording, grace after mic release, paused). After the mic
-    release the call goes on while a non-browser call app still plays audio (apps that release the mic
-    on mute). Also manual
+  - `CallRecorder.swift`: state machine (idle, recording, grace after mic release, paused). The mic
+    release ends the call: saved after `micReleaseGraceSeconds` (3 s, only to bridge a blinking mic; no
+    orange icon). The exception is `muteReleasesMicBundleIDs` (Slack, which releases the mic on mute):
+    there the call goes on while the app is still heard and ends after `mutedCallGraceSeconds` (60 s)
+    of neither mic nor sound, with the orange icon and the countdown. Also manual
     commands, finalize queue, crash recovery.
+  - `CallAppListener.swift`: for those apps only, after the mic release, a process tap of only the call
+    app's processes that play audio, to hear whether it makes sound. An open output stream is no sign of
+    a call (Zoom keeps one open, playing digital silence, for as long as it runs).
   - `RecordingSession.swift`: one recording. It owns the mic `DeviceCapture`, which follows the call app's input
     device, and the system `DeviceCapture` on a `SystemAudioTap`. It also keeps `session.json`: the session's calls
     (`SessionInfo.calls`; usually one, see "Consecutive calls" below).
   - `DeviceCapture.swift`: an IOProc on any device; it downmixes to mono and passes on the host time.
-  - `SystemAudioTap.swift`: `CATapDescription(monoGlobalTapButExcludeProcesses:)` plus a **tap-only**
+  - `SystemAudioTap.swift`: `CATapDescription(monoGlobalTapButExcludeProcesses:)` (or `monoMixdownOfProcesses:`
+    for the call app alone) plus a **tap-only**
     private aggregate device (deliberately without a sub-device, so Bluetooth headsets are not switched to HFP).
   - `TrackWriter.swift`: raw s16le mono 48 kHz. It aligns every buffer to the session timeline by host
     time: gaps are padded with silence, overlaps dropped, with a 40 ms tolerance.
@@ -123,7 +129,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   samples in the speaker library, linking and deleting library profiles. `src/people.ts`: people. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
   `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. ElevenLabs gives up on a request after about two minutes (answer 524), which is what some two hours of audio take it, and audio of more than some 100 MB sent from a Worker does not arrive at all ("Network connection lost" within a second), so only the AAC track goes there, never the whole file (a Voice Memos file or a video carries much else), and a recording longer than 95 minutes is transcribed in pieces of about 90 minutes, shorter when the audio is dense, to stay under 80 MB (`transcribeNow`): each cut at the quietest second within 5 minutes of the 90th (`planPieces`, `quietestMoment` in `src/dialogue.ts`: by the channel levels, or by AAC frame sizes when there are none), sent as an ADTS stream cut without decoding (`adtsChunks` in `src/mp4.ts`), and joined (`joinPieces`: unknown voices get numbers of their own in every piece, library voices keep their ids). A finished piece waits in R2 (`recordings/<rec id>/pieces/`) until all are done, so a retry does not pay for it twice. `src/store.ts`: D1,
   linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
-  the channel levels, the voice sample: one uninterrupted piece of up to 55 s from the cleanest monologue, with no pause over a second inside; when it is shorter than 10 s, the next best pieces are added until there are 10 s, but never a piece under 4 s; a voice without 4 s in one piece is `minor`, not offered for naming and not registered, the stored turns). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
+  the channel levels, the voice sample: one uninterrupted piece of up to 55 s from the cleanest monologue, with no pause over a second inside; when it is shorter than 10 s, the next best pieces are added until there are 10 s, but never a piece under 4 s; a voice without 4 s in one piece is `minor`: never registered and not listed on the Voices page, but it can be named by hand on the recording's page (it stays `minor`, with a person), the stored turns). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
   without decoding (Workers have no ffmpeg). Both unit-tested with `node --test` (`npm test`). Short samples
   are padded with silent AAC frames (mono/stereo) to pass the library's 10-second minimum.
 - Secrets (`ELEVENLABS_API_KEY`, `INGEST_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
@@ -150,7 +156,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   app's device is invisible to us (a private voice-processing device), `CA.fallbackInputDevice()` picks the
   default input, but a built-in mic instead of a Bluetooth one.
 - Consecutive calls: one session (one pair of raw tracks) can hold several calls. When the microphone comes back
-  within the grace window (`micReleaseGraceSeconds`, 20 s), `CallRecorder.micReacquired` decides: another app is
+  within the grace window (`micReleaseGraceSeconds`, 3 s; 60 s for Slack), `CallRecorder.micReacquired` decides: another app is
   another call at once; the same app is the same call unless `CallTitle` then shows another key than before the
   pause (watched for 45 s), in which case the pause becomes the border, retroactively (`RecordingSession.beginNextCall`).
   The ended call is saved while the session goes on (`Finalizer.finalize(sessionEnded: false)`).

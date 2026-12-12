@@ -29,7 +29,7 @@ struct SessionInfo: Codable {
     /// In order; the last one is the call going on now.
     var calls: [Call]
     /// Set once the call app has released the microphone: the last moment the current call was
-    /// known to be going on (the release itself, or later while the call app kept playing audio).
+    /// known to be going on (the release itself, or later while the call app was still heard).
     /// The recording is trimmed a few seconds after it.
     var micReleasedAt: Date?
     /// The user chose Stop and Save: keep the recording even if it is shorter than the minimum.
@@ -305,7 +305,7 @@ final class RecordingSession {
         onNextCall?()
     }
 
-    /// The call app no longer holds the microphone but is still playing audio, so the call goes on
+    /// The call app no longer holds the microphone but is still heard, so the call goes on
     /// (some apps release the microphone while you are muted). Moves the end of the call forward.
     func callStillActive(at date: Date) {
         mutateInfo { $0.micReleasedAt = date }

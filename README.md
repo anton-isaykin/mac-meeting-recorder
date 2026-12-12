@@ -67,15 +67,18 @@ System Settings › General › Login Items, the app will not start at login.
   Bluetooth headsets into call mode. If the tap delivers pure digital silence for more than
   20 seconds while another app is playing audio, the tap is recreated (then after 40 s, 80 s…
   up to 5 minutes while the silence lasts). Each restart is written to the log.
-- **End of a call.** When the call app releases the microphone, the app waits 20 seconds
-  (some apps release the mic for a moment, e.g. when they switch devices). If the mic comes
-  back, the same recording goes on. Some apps (e.g. Slack huddles) release the microphone while
-  you are muted: as long as the call app keeps playing audio, the call counts as ongoing and the
-  20 seconds start only after it stops. Browsers are the exception (one browser process plays
-  every tab), so for calls in a browser only the microphone counts. The file is trimmed to
-  5 seconds after the call ended.
-- **One call straight after another.** If you leave a call and join the next one within those
-  20 seconds, they still become two recordings. Another app taking the microphone is another
+- **End of a call.** When the call app releases the microphone, the call is over: the recording
+  is saved and sent for transcription 3 seconds later (some apps release the mic for a moment,
+  e.g. when they switch devices; if the mic comes back within those seconds, the same recording
+  goes on).
+- **Slack huddles.** Slack releases the microphone while you are muted, so for Slack the
+  microphone alone does not end the call: as long as Slack is heard (MeetingRecorder listens to
+  that app's own sound), the call counts as ongoing. It is over when Slack has neither used the
+  microphone nor been heard for 60 seconds; the icon is orange while that minute runs. The file
+  is trimmed to 5 seconds after the call ended. Other apps that behave like this can be added
+  in the [Settings](#settings) (`muteReleasesMicBundleIDs`).
+- **One call straight after another.** If you leave a call and join the next one within the
+  waiting time, they still become two recordings. Another app taking the microphone is another
   call at once. In the same app, it is another call when the app shows another call's name than
   before the microphone paused (the Zoom topic, the Meet tab's name or code; needs the
   Accessibility permission). The call that ended is saved and sent for transcription right
@@ -185,7 +188,7 @@ The icon is a small cassette:
 
 - outline — waiting for a call
 - solid red — recording
-- solid orange — the call seems to be over; the recording is saved unless it resumes
+- solid orange — a Slack huddle seems to be over; the recording is saved unless it resumes
 - crossed out — auto-recording paused
 - with a **!** badge — something needs attention (a permission, an error)
 
@@ -206,11 +209,12 @@ within a few seconds.
 |---|---|---|
 | `recordingsFolder` | `~/CallRecordings` | where recordings go |
 | `minimumCallSeconds` | `30` | shorter calls are deleted |
-| `micReleaseGraceSeconds` | `20` | how long to wait after the mic is released |
+| `micReleaseGraceSeconds` | `3` | how long to wait after the mic is released before the call is saved |
+| `muteReleasesMicBundleIDs` | Slack | apps that release the mic while you are muted: their call goes on while the app is heard (prefix match) |
+| `mutedCallGraceSeconds` | `60` | for those apps: how long the app must neither use the mic nor be heard |
 | `tailAfterMicReleaseSeconds` | `5` | audio kept after the mic was released |
 | `ignoredBundleIDs` | Spokenly, ChatGPT, Claude, Raycast, OBS, Voice Memos, QuickTime, Photo Booth, Siri, terminals | apps that never trigger a recording (prefix match) |
 | `alwaysRecordBundleIDs` | FaceTime / `avconferenced` | background processes that do count as calls |
-| `browserBundleIDs` | Chrome, Safari, Firefox, Arc, Edge, Brave, Opera, Vivaldi, Chromium | apps whose playing audio does not keep a call going after the mic is released |
 | `aacBitRate` | `64000` | bit rate of the output file |
 | `notifications` | `true` | start / saved banners |
 | `minimumFreeDiskGB` | `2` | do not start below this free space |

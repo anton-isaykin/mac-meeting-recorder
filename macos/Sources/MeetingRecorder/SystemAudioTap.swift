@@ -2,8 +2,9 @@ import CoreAudio
 import Foundation
 
 /// Captures everything the Mac plays (except this app) with a Core Audio process tap
-/// (macOS 14.2+). The tap is wrapped in a private aggregate device so it can be recorded
-/// with a normal IOProc. Needs the "System Audio Recording Only" permission, not Screen Recording.
+/// (macOS 14.2+), or only what some processes play (`processes`). The tap is wrapped in a private
+/// aggregate device so it can be recorded with a normal IOProc. Needs the "System Audio Recording
+/// Only" permission, not Screen Recording.
 final class SystemAudioTap {
     private(set) var tapID = CA.unknown
     private(set) var aggregateID = CA.unknown
@@ -11,16 +12,23 @@ final class SystemAudioTap {
     deinit { destroy() }
 
     /// Creates the tap and its aggregate device; returns the aggregate device to record from.
-    func create() throws -> AudioObjectID {
+    /// `processes` (audio process objects): tap only these instead of everything but this app.
+    func create(processes: [AudioObjectID]? = nil) throws -> AudioObjectID {
         destroy()
 
-        var excluded: [AudioObjectID] = []
-        if let own = CA.processObject(for: getpid()) {
-            excluded.append(own)
+        let description: CATapDescription
+        if let processes {
+            description = CATapDescription(monoMixdownOfProcesses: processes)
+            description.name = "MeetingRecorder call app audio"
+        } else {
+            var excluded: [AudioObjectID] = []
+            if let own = CA.processObject(for: getpid()) {
+                excluded.append(own)
+            }
+            description = CATapDescription(monoGlobalTapButExcludeProcesses: excluded)
+            description.name = "MeetingRecorder system audio"
         }
-        let description = CATapDescription(monoGlobalTapButExcludeProcesses: excluded)
         description.uuid = UUID()
-        description.name = "MeetingRecorder system audio"
         description.isPrivate = true
         description.muteBehavior = .unmuted
 
@@ -31,7 +39,7 @@ final class SystemAudioTap {
         // Tap-only aggregate: no physical sub-device, so starting it never switches
         // Bluetooth headsets into their low-quality call mode and survives output changes.
         let composition: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "MeetingRecorder Tap",
+            kAudioAggregateDeviceNameKey: processes == nil ? "MeetingRecorder Tap" : "MeetingRecorder Call App Tap",
             kAudioAggregateDeviceUIDKey: "dev.local.MeetingRecorder.tap.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,

@@ -1,11 +1,16 @@
+import CoreAudio
 import Foundation
 
 /// Decides when to record. Starts a session as soon as a call app takes the microphone,
 /// keeps it running while the call goes on, and hands finished sessions to the Finalizer.
 ///
-/// The call is over when the call app has released the microphone and, unless it is a browser,
-/// stopped playing audio (some apps release the microphone while you are muted), and neither
-/// came back within the grace window.
+/// The call is over as soon as the call app has released the microphone: the recording is saved
+/// after a few seconds (`micReleaseGraceSeconds`), which only bridge a microphone that blinks.
+///
+/// The exception are the apps that release the microphone while you are muted
+/// (`muteReleasesMicBundleIDs`: Slack huddles). Their call goes on while the app is still heard,
+/// and is over only when it has neither used the microphone nor been heard for
+/// `mutedCallGraceSeconds`.
 ///
 /// When the microphone does come back within the window, it is the same call only if it looks
 /// like one: another app taking the microphone is another call at once, and so is the same app
@@ -18,14 +23,19 @@ final class CallRecorder {
     private(set) var session: RecordingSession?
     /// When the call app released the microphone; nil while it holds it.
     private(set) var micReleasedAt: Date?
-    /// After the mic release: the call app is still playing audio, so the call goes on.
-    private(set) var callAppStillPlaying = false
+    /// After the mic release, for an app that releases the microphone on mute: the call app was heard
+    /// a moment ago (a call you are muted in), so the call goes on.
+    private(set) var callAppHeard = false
     private(set) var savingCount = 0
     private(set) var lastError: String?
     private(set) var lastSavedURL: URL?
 
     /// After the mic release: the last moment the call was known to be on.
     private var lastCallActivity: Date?
+    /// Listens to the call app after the mic release, if it is one that releases the microphone on mute.
+    private let callAppAudio = CallAppListener()
+    /// After the mic release: the call app has been heard (noted in the log once).
+    private var callAppHeardNoted = false
     private var lastActivitySaved = Date.distantPast
     private var diskTimer: Timer?
     /// After a manual stop/discard (or a failed start) wait until the mic is free before auto-recording again.
@@ -42,10 +52,18 @@ final class CallRecorder {
         set { UserDefaults.standard.set(newValue, forKey: "pausedUntil") }
     }
 
-    /// Seconds until the recording is saved, while waiting to see whether the call is over.
+    /// Seconds until the recording is saved, while waiting to see whether the call is over. Only for
+    /// an app that releases the microphone on mute: any other call is simply over, and saved in a moment.
     var secondsUntilSave: Double? {
-        guard micReleasedAt != nil, !callAppStillPlaying, let lastCallActivity else { return nil }
-        return max(0, config.micReleaseGraceSeconds - Date().timeIntervalSince(lastCallActivity))
+        guard let session, micReleasedAt != nil, !callAppHeard, let lastCallActivity,
+              releasesMicOnMute(session) else { return nil }
+        return max(0, config.mutedCallGraceSeconds - Date().timeIntervalSince(lastCallActivity))
+    }
+
+    /// The call is in an app that releases the microphone while you are muted (Slack huddles).
+    private func releasesMicOnMute(_ session: RecordingSession) -> Bool {
+        let apps = config.muteReleasesMicBundleIDs
+        return session.callAppIDs.contains { MicMonitor.matches($0, apps) }
     }
 
     // MARK: Input from the microphone monitor
@@ -60,9 +78,13 @@ final class CallRecorder {
             guard !session.manual, calls.isEmpty else { return }
             let now = Date()
             if micReleasedAt == nil { micReleased(at: now) }
-            trackCallAudio(session, playingApps: activity.playingApps, now: now)
-            if let lastCallActivity, now.timeIntervalSince(lastCallActivity) >= config.micReleaseGraceSeconds {
-                Log.info("The call app left the microphone and its audio alone for the grace period; the call is over")
+            let muting = releasesMicOnMute(session)
+            if muting { trackCallAudio(session, playing: activity.playing, now: now) }
+            let grace = muting ? config.mutedCallGraceSeconds : config.micReleaseGraceSeconds
+            if let lastCallActivity, now.timeIntervalSince(lastCallActivity) >= grace {
+                Log.info(muting
+                    ? "The call app has neither used the microphone nor been heard for \(Int(grace)) s; the call is over"
+                    : "The call app released the microphone; the call is over")
                 finish(discard: false)
             }
             return
@@ -72,17 +94,16 @@ final class CallRecorder {
         start(trigger: trigger, manual: false)
     }
 
-    /// After the mic release: while a (non-browser) call app keeps playing audio, the call goes on.
-    private func trackCallAudio(_ session: RecordingSession, playingApps: Set<String>, now: Date) {
-        let browsers = config.browserBundleIDs
-        let playing = session.callAppIDs.contains { id in
-            playingApps.contains(id) && !MicMonitor.matches(id, browsers)
-        }
-        if playing {
-            if !callAppStillPlaying {
-                callAppStillPlaying = true
-                session.note("\(session.displayName) is still playing audio; the call goes on (muted?)")
-                onChange?()
+    /// After the mic release, in an app that releases the microphone on mute: while the app is heard,
+    /// the call goes on. What counts is its sound, not its open output (an app may keep one open, silent).
+    private func trackCallAudio(_ session: RecordingSession, playing: [AudioObjectID: String], now: Date) {
+        let muting = config.muteReleasesMicBundleIDs
+        let callApps = session.callAppIDs
+        callAppAudio.listen(to: playing.filter { callApps.contains($0.value) && MicMonitor.matches($0.value, muting) }.map(\.key))
+        if callAppAudio.heardSound(within: 2) {
+            if !callAppHeardNoted {
+                callAppHeardNoted = true
+                session.note("\(session.displayName) is still heard; the call goes on (muted?)")
             }
             lastCallActivity = now
             // Keep session.json current, so a crash does not trim away the rest of the call.
@@ -90,10 +111,12 @@ final class CallRecorder {
                 session.callStillActive(at: now)
                 lastActivitySaved = now
             }
-        } else if callAppStillPlaying {
-            callAppStillPlaying = false
-            if let lastCallActivity { session.callStillActive(at: lastCallActivity) }
-            session.note("\(session.displayName) stopped playing audio")
+        }
+        // A pause between the others' words is not the end yet: the countdown shows after 5 s of quiet.
+        let heard = callAppAudio.heardSound(within: 5)
+        if heard != callAppHeard {
+            callAppHeard = heard
+            if !heard, let lastCallActivity { session.callStillActive(at: lastCallActivity) }
             onChange?()
         }
     }
@@ -232,7 +255,9 @@ final class CallRecorder {
     private func resetCallEnd() {
         micReleasedAt = nil
         lastCallActivity = nil
-        callAppStillPlaying = false
+        callAppHeard = false
+        callAppHeardNoted = false
+        callAppAudio.stop()
     }
 
     private func finish(discard: Bool) {

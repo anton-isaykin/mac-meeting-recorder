@@ -185,8 +185,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let left = recorder.secondsUntilSave {
                 return "Call ended? Saving in \(Int(left)) s unless it resumes"
             }
-            if recorder.micReleasedAt != nil {
-                return "Recording \(name) — \(elapsed) (microphone released, call audio still playing)"
+            if recorder.callAppHeard {
+                return "Recording \(name) — \(elapsed) (microphone released, the call app is still heard)"
             }
             return "Recording \(name) — \(elapsed)"
         }

@@ -8,11 +8,17 @@ struct AppConfig: Codable, Equatable {
     var recordingsFolder: String
     /// Recordings of calls shorter than this are deleted (voice messages, mic tests).
     var minimumCallSeconds: Double
-    /// How long to wait after the call app releases the microphone before the call counts as over.
-    /// If the same call takes the microphone back within this window, its recording continues
-    /// (a microphone that only blinks, e.g. when the call app switches devices). Another call that
-    /// starts within the window still becomes a recording of its own: see `CallRecorder`.
+    /// A call is over when the call app releases the microphone; the recording is saved this many
+    /// seconds later. If the same call takes the microphone back within this window, its recording
+    /// continues (a microphone that only blinks, e.g. when the call app switches devices). Another
+    /// call that starts within the window still becomes a recording of its own: see `CallRecorder`.
     var micReleaseGraceSeconds: Double
+    /// Apps that release the microphone while you are muted (Slack huddles). A call in one of them
+    /// goes on after the microphone is released for as long as the app is heard, and is over only
+    /// after `mutedCallGraceSeconds` without the microphone and without its sound. Prefix match.
+    var muteReleasesMicBundleIDs: [String]
+    /// For `muteReleasesMicBundleIDs`: how long the app must neither use the microphone nor be heard.
+    var mutedCallGraceSeconds: Double
     /// Audio kept after the moment the microphone was released; the rest of the grace window is trimmed.
     var tailAfterMicReleaseSeconds: Double
     /// Apps that never trigger a recording (dictation tools, voice assistants, recorders).
@@ -20,11 +26,6 @@ struct AppConfig: Codable, Equatable {
     var ignoredBundleIDs: [String]
     /// Background processes that should count as calls even though they are not regular apps.
     var alwaysRecordBundleIDs: [String]
-    /// Browsers play the audio of all their tabs from one process, so a browser playing audio does
-    /// not show that a call in it is still going on. For other call apps it does: some (e.g. Slack
-    /// huddles) release the microphone while you are muted, and the recording continues as long
-    /// as the app keeps playing audio.
-    var browserBundleIDs: [String]
     /// AAC bit rate of the stereo output file.
     var aacBitRate: Int
     /// Show macOS notifications when a recording starts and is saved.
@@ -40,7 +41,11 @@ struct AppConfig: Codable, Equatable {
     static let defaults = AppConfig(
         recordingsFolder: "~/CallRecordings",
         minimumCallSeconds: 30,
-        micReleaseGraceSeconds: 20,
+        micReleaseGraceSeconds: 3,
+        muteReleasesMicBundleIDs: [
+            "com.tinyspeck.slackmacgap",       // Slack huddles
+        ],
+        mutedCallGraceSeconds: 60,
         tailAfterMicReleaseSeconds: 5,
         ignoredBundleIDs: [
             "app.spokenly",                    // Spokenly (dictation)
@@ -60,17 +65,6 @@ struct AppConfig: Codable, Equatable {
         alwaysRecordBundleIDs: [
             "com.apple.avconferenced",         // FaceTime and phone calls via iPhone
             "com.apple.FaceTime",
-        ],
-        browserBundleIDs: [
-            "com.google.Chrome",
-            "com.apple.Safari",
-            "org.mozilla.firefox",
-            "company.thebrowser.Browser",       // Arc
-            "com.microsoft.edgemac",
-            "com.brave.Browser",
-            "com.operasoftware.Opera",
-            "com.vivaldi.Vivaldi",
-            "org.chromium.Chromium",
         ],
         aacBitRate: 64_000,
         notifications: true,
@@ -99,10 +93,11 @@ extension AppConfig {
             recordingsFolder: try c.decodeIfPresent(String.self, forKey: .recordingsFolder) ?? d.recordingsFolder,
             minimumCallSeconds: try c.decodeIfPresent(Double.self, forKey: .minimumCallSeconds) ?? d.minimumCallSeconds,
             micReleaseGraceSeconds: try c.decodeIfPresent(Double.self, forKey: .micReleaseGraceSeconds) ?? d.micReleaseGraceSeconds,
+            muteReleasesMicBundleIDs: try c.decodeIfPresent([String].self, forKey: .muteReleasesMicBundleIDs) ?? d.muteReleasesMicBundleIDs,
+            mutedCallGraceSeconds: try c.decodeIfPresent(Double.self, forKey: .mutedCallGraceSeconds) ?? d.mutedCallGraceSeconds,
             tailAfterMicReleaseSeconds: try c.decodeIfPresent(Double.self, forKey: .tailAfterMicReleaseSeconds) ?? d.tailAfterMicReleaseSeconds,
             ignoredBundleIDs: try c.decodeIfPresent([String].self, forKey: .ignoredBundleIDs) ?? d.ignoredBundleIDs,
             alwaysRecordBundleIDs: try c.decodeIfPresent([String].self, forKey: .alwaysRecordBundleIDs) ?? d.alwaysRecordBundleIDs,
-            browserBundleIDs: try c.decodeIfPresent([String].self, forKey: .browserBundleIDs) ?? d.browserBundleIDs,
             aacBitRate: try c.decodeIfPresent(Int.self, forKey: .aacBitRate) ?? d.aacBitRate,
             notifications: try c.decodeIfPresent(Bool.self, forKey: .notifications) ?? d.notifications,
             minimumFreeDiskGB: try c.decodeIfPresent(Double.self, forKey: .minimumFreeDiskGB) ?? d.minimumFreeDiskGB,
