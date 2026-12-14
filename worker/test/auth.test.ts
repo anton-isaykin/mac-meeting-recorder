@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedEmails, emailFromIdToken, needsRenewal, safeNext, signSession, verifySession } from '../src/auth.ts';
+import { allowedEmails, emailFromIdToken, googleAuthUrl, needsRenewal, safeNext, signSession, verifySession } from '../src/auth.ts';
 
 const b64 = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const idToken = (claims: object) => `${b64({ alg: 'RS256' })}.${b64(claims)}.signature`;
@@ -55,4 +55,16 @@ test('a session is issued again an hour after it was, so it lasts 30 days from t
   assert.equal(needsRenewal(now + 30 * day - 30 * 60 * 1000, now), false); // half an hour old
   assert.equal(needsRenewal(now + 30 * day - 2 * 3600 * 1000, now), true); // two hours old
   assert.equal(needsRenewal(now + 3 * day, now), true);
+});
+
+test('Google comes straight back unless the user signed out here', () => {
+  const base = { clientId: 'client-1', redirectUri: 'https://mr.example/auth/callback', state: 's1', allowed: new Set(['me@example.com']) };
+  const silent = new URL(googleAuthUrl({ ...base, chooseAccount: false })).searchParams;
+  assert.equal(silent.get('prompt'), null);
+  assert.equal(silent.get('login_hint'), 'me@example.com');
+  assert.equal(silent.get('state'), 's1');
+  const chooser = new URL(googleAuthUrl({ ...base, chooseAccount: true })).searchParams;
+  assert.equal(chooser.get('prompt'), 'select_account');
+  const several = new URL(googleAuthUrl({ ...base, allowed: new Set(['a@x.com', 'b@x.com']), chooseAccount: false })).searchParams;
+  assert.equal(several.get('login_hint'), null);
 });

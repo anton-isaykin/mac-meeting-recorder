@@ -1,6 +1,10 @@
 // Access control: every request needs either the app's bearer token (INGEST_TOKEN) or a browser
 // session from a Google sign-in with an allowed email (ALLOWED_EMAILS). Nothing is open.
 // A session lasts 30 days from its last use: every request renews it (at most once an hour).
+// A signed-out page is sent straight to Google, which comes straight back when the browser is
+// already signed in there (no account chooser), so getting in takes no clicks. Only after
+// signing out here does Google ask which account to use, or the next visit would sign in again
+// at once.
 //
 //   GET /auth/login      redirects to Google (?next=/path to come back to)
 //   GET /auth/callback   Google redirects here; sets the session cookie
@@ -17,7 +21,10 @@ export interface AuthEnv {
 }
 
 const SESSION_COOKIE = 'mr_session';
-const STATE_COOKIE = 'mr_oauth';
+/** One per sign-in under way, named after its state, so that several tabs can sign in at once. */
+const STATE_COOKIE_PREFIX = 'mr_oauth_';
+/** Set by signing out: the next sign-in shows Google's account chooser. */
+const SIGNED_OUT_COOKIE = 'mr_signed_out';
 const SESSION_SECONDS = 30 * 24 * 3600;
 /** A session cookie older than this is issued again on the next request. */
 const SESSION_RENEW_AFTER_SECONDS = 3600;
@@ -39,10 +46,13 @@ export type AuthResult = { response: Response } | { response: null; renew: strin
  */
 export async function authenticate(request: Request, env: AuthEnv): Promise<AuthResult> {
   const url = new URL(request.url);
-  if (url.pathname === '/auth/login') return { response: startLogin(url, env) };
+  if (url.pathname === '/auth/login') return { response: startLogin(request, url, env) };
   if (url.pathname === '/auth/callback') return { response: await finishLogin(request, url, env) };
   if (url.pathname === '/auth/logout') {
-    return { response: text('Signed out.', 200, { 'set-cookie': cookie(url, SESSION_COOKIE, '', '/', 0) }) };
+    const headers = new Headers({ 'content-type': 'text/plain; charset=utf-8' });
+    headers.append('set-cookie', cookie(url, SESSION_COOKIE, '', '/', 0));
+    headers.append('set-cookie', cookie(url, SIGNED_OUT_COOKIE, '1', '/auth', SESSION_SECONDS));
+    return { response: new Response(`Signed out. Sign in again: ${url.origin}/auth/login\n`, { headers }) };
   }
 
   const bearer = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
@@ -70,28 +80,24 @@ export async function authenticate(request: Request, env: AuthEnv): Promise<Auth
   return { response: json({ error: `Sign in at ${url.origin}/auth/login, or send Authorization: Bearer <INGEST_TOKEN>` }, 401) };
 }
 
-function startLogin(url: URL, env: AuthEnv): Response {
+function startLogin(request: Request, url: URL, env: AuthEnv): Response {
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.SESSION_SECRET || allowedEmails(env).size === 0) {
     return text('Google sign-in is not configured (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ALLOWED_EMAILS, SESSION_SECRET).', 503);
   }
   const state = randomToken();
   const next = safeNext(url.searchParams.get('next'));
-  const google = new URL(GOOGLE_AUTH);
-  google.search = new URLSearchParams({
-    client_id: env.GOOGLE_CLIENT_ID,
-    redirect_uri: redirectUri(url),
-    response_type: 'code',
-    scope: 'openid email',
+  const location = googleAuthUrl({
+    clientId: env.GOOGLE_CLIENT_ID,
+    redirectUri: redirectUri(url),
     state,
-    prompt: 'select_account',
-  }).toString();
-  const emails = [...allowedEmails(env)];
-  if (emails.length === 1) google.searchParams.set('login_hint', emails[0]);
+    allowed: allowedEmails(env),
+    chooseAccount: readCookie(request, SIGNED_OUT_COOKIE) !== null,
+  });
   return new Response(null, {
     status: 302,
     headers: {
-      location: google.toString(),
-      'set-cookie': cookie(url, STATE_COOKIE, `${state}.${base64url(encoder.encode(next))}`, '/auth', STATE_SECONDS),
+      location,
+      'set-cookie': cookie(url, STATE_COOKIE_PREFIX + state, base64url(encoder.encode(next)), '/auth', STATE_SECONDS),
     },
   });
 }
@@ -100,12 +106,14 @@ async function finishLogin(request: Request, url: URL, env: AuthEnv): Promise<Re
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.SESSION_SECRET) {
     return text('Google sign-in is not configured.', 503);
   }
-  const clearState = cookie(url, STATE_COOKIE, '', '/auth', 0);
-  const [state, nextEncoded] = (readCookie(request, STATE_COOKIE) ?? '').split('.');
+  const state = url.searchParams.get('state') ?? '';
   const code = url.searchParams.get('code');
-  if (!state || !code || !safeEqual(state, url.searchParams.get('state') ?? '')) {
-    return text(`Sign-in expired or was not started here. Try again: ${url.origin}/auth/login`, 400, { 'set-cookie': clearState });
-  }
+  // The state is in the cookie's name: only this browser, which started this sign-in, has it.
+  const stateCookie = STATE_COOKIE_PREFIX + state;
+  const nextEncoded = /^[\w-]+$/.test(state) ? readCookie(request, stateCookie) : null;
+  if (nextEncoded === null) return text(`Sign-in expired or was not started here. Try again: ${url.origin}/auth/login`, 400);
+  const clearState = cookie(url, stateCookie, '', '/auth', 0);
+  if (!code) return text(`Google sign-in was cancelled. Try again: ${url.origin}/auth/login`, 400, { 'set-cookie': clearState });
 
   const response = await fetch(GOOGLE_TOKEN, {
     method: 'POST',
@@ -134,12 +142,38 @@ async function finishLogin(request: Request, url: URL, env: AuthEnv): Promise<Re
   const session = await signSession(email, env.SESSION_SECRET, Date.now() + SESSION_SECONDS * 1000);
   const headers = new Headers({ location: safeNext(decodeNext(nextEncoded)) });
   headers.append('set-cookie', clearState);
+  headers.append('set-cookie', cookie(url, SIGNED_OUT_COOKIE, '', '/auth', 0));
   headers.append('set-cookie', cookie(url, SESSION_COOKIE, session, '/', SESSION_SECONDS));
   console.log(`${email} signed in`);
   return new Response(null, { status: 302, headers });
 }
 
 // MARK: Pure helpers (unit-tested)
+
+/**
+ * Google's sign-in page for this site. With no `prompt`, a browser already signed in to Google
+ * with the hinted account (and that agreed to this site before) comes straight back; the account
+ * chooser shows only when `chooseAccount` (after signing out here), with the hinted account first.
+ */
+export function googleAuthUrl(options: {
+  clientId: string;
+  redirectUri: string;
+  state: string;
+  allowed: Set<string>;
+  chooseAccount: boolean;
+}): string {
+  const google = new URL(GOOGLE_AUTH);
+  google.search = new URLSearchParams({
+    client_id: options.clientId,
+    redirect_uri: options.redirectUri,
+    response_type: 'code',
+    scope: 'openid email',
+    state: options.state,
+  }).toString();
+  if (options.chooseAccount) google.searchParams.set('prompt', 'select_account');
+  if (options.allowed.size === 1) google.searchParams.set('login_hint', [...options.allowed][0]);
+  return google.toString();
+}
 
 /** Whether `token` is the app's bearer token. */
 export function isIngestToken(token: string, env: AuthEnv): boolean {

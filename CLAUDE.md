@@ -87,6 +87,10 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
 - Access (`src/auth.ts`): every request needs `Authorization: Bearer <INGEST_TOKEN>` (the app) or a
   Google sign-in session cookie for an email in `ALLOWED_EMAILS` (30 days from the last use, renewed hourly).
   Keep it closed by default: `assets.run_worker_first` makes even the interface's files pass the check.
+  Signing in takes no clicks: a signed-out page goes straight to Google with no `prompt` (and a `login_hint`),
+  which comes straight back when the browser is signed in there; only after `/auth/logout` (cookie `mr_signed_out`)
+  does Google show its account chooser. Each sign-in under way has its own state cookie (`mr_oauth_<state>`), so
+  several tabs can sign in at once.
 - Hono app (`src/index.ts`): `GET /` (the app's probe) stays at the root; the JSON API
   is under `/api`; any other GET is the interface from the `ASSETS` binding (single-page app). The interface
   is `web/` (its own package: React, react-router, Tailwind v4, shadcn/ui components in `web/src/components/ui`),
