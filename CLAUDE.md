@@ -144,7 +144,8 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   the website (`/v1/speech-to-text/tasks`, session auth only), not an API `transcription_id`.
   Every transcription answers with its price in the headers `fiat-cost-before-overages` (USD) and `fiat-currency`
   (not in the API reference); the worker sums it into `recordings.transcription_cost_usd`. We send `no_verbatim=true`
-  (no filler words); `keyterms` cost about 20% more.
+  (no filler words). `keyterms` come from `KEYTERMS` in `src/elevenlabs.ts` (in the code, not a setting; empty
+  for now; no people's names): any of them cost 25% more, $0.25 instead of $0.20 an hour, however many (measured).
 
 ## Rules and gotchas
 

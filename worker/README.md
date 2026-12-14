@@ -248,9 +248,10 @@ transcription made on the ElevenLabs website, but not from one made through the 
 | `STT_MODEL` | `scribe_v3` | ElevenLabs model |
 | `STT_LANGUAGE` | empty (detect) | ISO language code of the calls |
 | `STT_SECONDARY_LANGUAGES` | empty | other languages that occur, comma-separated (`en,ru`) |
-| `STT_KEYTERMS` | empty | names and terms to recognize better, comma-separated (up to 1000, each at most 50 characters and 5 words; ElevenLabs charges about 20% more for a transcription with them) |
 
 Transcripts are requested with `no_verbatim=true`: no filler words, false starts or disfluencies.
+Words the model should expect (`keyterms`) are part of the code, not a setting: `KEYTERMS` in
+`src/elevenlabs.ts`, empty for now. Any keyterms make a transcription cost 25% more, however many.
 
 The cost of every transcription is kept with the recording (`transcription_cost_usd`, summed when it
 is transcribed again). ElevenLabs reports it in the `fiat-cost-before-overages` and `fiat-currency`

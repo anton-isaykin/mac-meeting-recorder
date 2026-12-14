@@ -109,9 +109,24 @@ function requestFields(env: Env): [string, string][] {
   ];
   if (env.STT_LANGUAGE.trim()) fields.push(['language_code', env.STT_LANGUAGE.trim()]);
   for (const code of list(env.STT_SECONDARY_LANGUAGES)) fields.push(['secondary_language_codes', code]);
-  for (const term of list(env.STT_KEYTERMS)) fields.push(['keyterms', term]);
+  for (const term of KEYTERMS) fields.push(['keyterms', term]);
   return fields;
 }
+
+/**
+ * Words ElevenLabs is told to expect (`keyterms`), written as they should appear: for names and terms
+ * it writes wrong without them ("FundraiseUp" for "Fundraise Up"). Empty: none are sent.
+ *
+ * Keep it short and to words that do come up: a long list makes the model put its words where they
+ * were not said. No people's names: the repository is public. ElevenLabs takes up to 1000, each at
+ * most 50 characters and 5 words, without `<>{}[]\`.
+ *
+ * Any keyterms at all make a transcription cost 25% more ($0.25 instead of $0.20 an hour of audio,
+ * measured December 2026), the same for one term as for 300. They also make the model write English
+ * words in Russian speech in Cyrillic a little more often ("дек" for "deck"), and a name given only in
+ * Latin letters comes out in Latin letters in Russian speech too ("Brandon" for "Брэндон").
+ */
+export const KEYTERMS: readonly string[] = [];
 
 function list(value: string): string[] {
   return value

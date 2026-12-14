@@ -40,8 +40,6 @@
     // ISO language code of the calls, or empty to detect it automatically.
     "STT_LANGUAGE": "",
     // Comma-separated extra languages that may occur in a call (scribe_v3), e.g. "en,ru".
-    "STT_SECONDARY_LANGUAGES": "",
-    // Comma-separated names and terms the model should recognize (company, product, colleague names).
-    "STT_KEYTERMS": ""
+    "STT_SECONDARY_LANGUAGES": ""
   }
 }
