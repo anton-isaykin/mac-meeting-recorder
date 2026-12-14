@@ -155,9 +155,10 @@ The flow:
 4. The dialogue goes back to the app (it is in the log) and is printed in the worker's console,
    with the people's names and a link to the recording's page.
 5. In the browser interface (`https://mr.isaykin.com`, page Voices) you listen to each voice and say who it
-   is. An unknown voice is then registered in the ElevenLabs speaker library from its pieces of the
-   recording, and the transcript is relabeled as if ElevenLabs had recognized it; the next call
-   with that person is recognized by itself. Details: [`worker/README.md`](worker/README.md).
+   is. The transcript shows the name at once; an unknown voice is then registered in the ElevenLabs
+   speaker library from the cleanest piece of the recording where it speaks alone (another sample can
+   be picked by ear), and the next call with that person is recognized by itself. Details:
+   [`worker/README.md`](worker/README.md).
 
 The same from the terminal, with `MR_TOKEN` set to the `INGEST_TOKEN`:
 
@@ -167,6 +168,7 @@ mr https://mr.isaykin.com/api/people                                            
 mr -X PATCH https://mr.isaykin.com/api/people/per_1xb2Kq7mZp -d '{"name":"Maria Ivanova"}'  # rename
 mr -X POST https://mr.isaykin.com/api/people/per_1xb3Ab12Cd/merge -d '{"into":"per_1xb2Kq7mZp"}'  # the same person
 mr -X PUT https://mr.isaykin.com/api/recordings/rec_1xagMG9f3J/speakers/speaker_2 -d '{"name":"Boris"}'  # name one voice
+mr -X POST https://mr.isaykin.com/api/recordings/rec_1xagMG9f3J/speakers/speaker_2/register -d '{"sample":0}'  # and add it to the speaker library
 mr 'https://mr.isaykin.com/api/recordings/rec_1xagMG9f3J?format=text'                     # print a dialogue again
 ```
 

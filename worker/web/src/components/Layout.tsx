@@ -136,8 +136,8 @@ function useUnknownVoices(): number {
     let cancelled = false;
     const load = () =>
       api
-        .recordings()
-        .then((list) => !cancelled && setCount(list.reduce((sum, r) => sum + r.unknownVoices, 0)))
+        .attention()
+        .then((waiting) => !cancelled && setCount(waiting.unknownVoices))
         .catch(() => {});
     void load();
     window.addEventListener(CHANGED, load);

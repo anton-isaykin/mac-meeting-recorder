@@ -1,5 +1,5 @@
 // D1 access: recordings, the voices found in them, and the people those voices belong to.
-import { buildUtterances, formatDialogue, formatTimestamp, fromStoredWords, isAnonymousLabel, pickMe, sampleSeconds, speakerStats, toStoredWords, SAMPLE_MAX_SECONDS, SAMPLE_MIN_SPEECH_SECONDS } from './dialogue.ts';
+import { buildUtterances, formatDialogue, formatTimestamp, fromStoredWords, isAnonymousLabel, pickMe, sampleSeconds, speakerStats, toStoredWords, SAMPLE_MIN_SPEECH_SECONDS } from './dialogue.ts';
 import type { Levels, SttResponse, SttWord } from './dialogue.ts';
 import { transcriptKey } from './http.ts';
 import { newId } from './ids.ts';
@@ -53,6 +53,15 @@ export const nameKey = (name: string): string =>
 
 /** What a voice the user chose not to name is called: usually several people under one label. */
 export const SKIPPED_NAME = 'Unknown';
+
+/**
+ * A voice left unnamed is "Unknown"; when a recording has several, each keeps its number
+ * ("Unknown 2" was "Voice 2"), so the dialogue still shows who answers whom.
+ */
+export function skippedName(label: string, skippedInRecording: number): string {
+  const number = /^speaker_(\d+)$/.exec(label)?.[1];
+  return skippedInRecording > 1 && number !== undefined ? `${SKIPPED_NAME} ${number}` : SKIPPED_NAME;
+}
 
 export function displayName(person: { id: string | null; name: string | null; isMe: boolean }, label: string): string {
   if (person.name) return person.name;
@@ -146,7 +155,7 @@ export async function saveTranscript(
       match = 'me';
     } else {
       // No piece long enough to tell whose voice it is: not a voice to name (see SAMPLE_MIN_SPEECH_SECONDS).
-      match = sampleSeconds(spoken, s.label, SAMPLE_MAX_SECONDS, levels) < SAMPLE_MIN_SPEECH_SECONDS ? 'minor' : 'unknown';
+      match = sampleSeconds(spoken, s.label, levels) < SAMPLE_MIN_SPEECH_SECONDS ? 'minor' : 'unknown';
     }
     statements.push(
       db
@@ -251,13 +260,14 @@ export async function speakersOf(db: D1Database, recordingId: string): Promise<S
       name: string | null;
       is_me: number | null;
     }>();
+  const skipped = results.filter((r) => r.match === 'skipped').length;
   return results.map((r) => {
     const isMe = r.is_me === 1;
     return {
       label: r.label,
       voiceId: r.voice_id,
       personId: r.person_id,
-      name: r.match === 'skipped' ? SKIPPED_NAME : displayName({ id: r.person_id, name: r.name, isMe }, r.label),
+      name: r.match === 'skipped' ? skippedName(r.label, skipped) : displayName({ id: r.person_id, name: r.name, isMe }, r.label),
       named: r.name !== null,
       isMe,
       match: r.match,

@@ -51,12 +51,12 @@ export function ErrorNote({ error }: { error: string | null | undefined }) {
   );
 }
 
-/** The outcome of the last action, until dismissed. */
+/** The outcome of the last action (one line each, when there are several), until dismissed. */
 export function Notice({ text, onClose }: { text: string | null; onClose: () => void }) {
   if (!text) return null;
   return (
     <div role="status" className="mb-4 flex items-start gap-2 rounded-md border bg-muted/50 px-3 py-2 text-sm">
-      <span className="flex-1 [overflow-wrap:anywhere]">{text}</span>
+      <span className="flex-1 [overflow-wrap:anywhere] whitespace-pre-line">{text}</span>
       <button type="button" onClick={onClose} className="rounded-sm text-muted-foreground hover:text-foreground" aria-label="Dismiss">
         <X className="size-4" />
       </button>
@@ -93,8 +93,11 @@ export function Time({ iso, fallback = '', absolute = false }: { iso: string | n
 // One sample plays at a time across the page.
 let current: { audio: HTMLAudioElement; stop: () => void } | null = null;
 
-/** Plays a voice sample (the parts where only this voice speaks); a second click stops it. */
-export function PlayButton({ src, label }: { src: string; label: string }) {
+/**
+ * Plays a voice sample (the parts where only this voice speaks); a second click stops it. With
+ * `autoPlay` it starts by itself when it appears.
+ */
+export function PlayButton({ src, label, autoPlay = false }: { src: string; label: string; autoPlay?: boolean }) {
   const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
 
   useEffect(
@@ -133,6 +136,12 @@ export function PlayButton({ src, label }: { src: string; label: string }) {
     setState('loading');
     audio.play().catch(fail);
   }
+
+  useEffect(() => {
+    if (autoPlay) toggle();
+    // Only when the button appears: a button that is there already plays on a click.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const hint = state === 'error' ? `Could not play ${label}` : state === 'idle' ? `Play ${label}` : `Stop ${label}`;
   return (

@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 /**
  * Loads data on mount, on reload(), and every `pollMs` while `poll(data)` says so. Keeps the last
  * data while reloading; a response that arrives after a newer request was made is dropped.
+ * `set` changes the data in place, for what an answer of the server already told: a load still
+ * under way then is older than that and is dropped too.
  */
 export function useData<T>(load: () => Promise<T>, deps: unknown[] = [], options: { pollMs?: number; poll?: (data: T) => boolean } = {}) {
   const [data, setData] = useState<T | null>(null);
@@ -34,5 +36,10 @@ export function useData<T>(load: () => Promise<T>, deps: unknown[] = [], options
     return () => clearInterval(timer);
   }, [polling, pollMs, reload]);
 
-  return { data, error, reload };
+  const set = useCallback((change: (data: T) => T) => {
+    latest.current += 1;
+    setData((data) => (data === null ? data : change(data)));
+  }, []);
+
+  return { data, error, reload, set };
 }

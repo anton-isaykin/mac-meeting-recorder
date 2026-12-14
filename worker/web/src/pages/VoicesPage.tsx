@@ -1,61 +1,122 @@
 import { Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { api, profileSampleUrl, sampleUrl } from '@/api';
 import type { Fragment, Person, Profile } from '@/api';
 import { ErrorNote, Muted, Notice, PageTitle, PlayButton, Section, Time } from '@/components/common';
 import { PersonPicker } from '@/components/PersonPicker';
+import { AddToElevenLabs, AddingNote, SamplePlayer, addLine, useNaming, voiceKey } from '@/components/voices';
+import type { Adding } from '@/components/voices';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { duration, when } from '@/lib/format';
+import { duration, plural, shortError, when } from '@/lib/format';
 import { useData } from '@/lib/useData';
-import { AddToElevenLabs } from './RecordingPage';
+
+/** A profile as the page shows it: what the worker knows of it, and what the ElevenLabs library says. */
+interface ProfileRow {
+  id: string;
+  personId: string | null;
+  personName: string | null;
+  recordings: number;
+  /** The profile's name in ElevenLabs; null when it is not there, or the library is not read yet. */
+  libraryName: string | null;
+  /** null while the library is not read (or could not be). */
+  inLibrary: boolean | null;
+}
 
 export function VoicesPage() {
   const voices = useData(api.voices);
   const people = useData(api.people);
+  // What ElevenLabs itself holds takes a moment to ask: the page does not wait for it.
+  const library = useData(api.library);
+  // The library as it was read is older than the last change: a profile added since is not missing.
+  const [libraryStale, setLibraryStale] = useState(false);
+  useEffect(() => setLibraryStale(false), [library.data]);
   const [note, setNote] = useState<string | null>(null);
-  const done = (message: string) => {
-    setNote(message);
+  const reloadAll = () => {
     voices.reload();
     people.reload();
+    setLibraryStale(true);
+    library.reload();
+  };
+  const { set } = voices;
+  const naming = useNaming((recordingId, speakers) => {
+    // The rows of the voices that have a name now go at once; the rest of the page follows when it is loaded again.
+    const named = new Set(speakers.filter((s) => s.personId !== null).map((s) => s.label));
+    set((v) => ({ ...v, fragments: v.fragments.filter((f) => f.personId !== null || f.recordingId !== recordingId || !named.has(f.label)) }));
+    reloadAll();
+  }, (problem) => setNote(addLine(problem)));
+  const done = (message: string | null) => {
+    setNote(message);
+    reloadAll();
   };
   const fragments = voices.data?.fragments ?? [];
   const unknown = fragments.filter((f) => f.personId === null);
   const everyone = people.data ?? [];
-  const libraryError = voices.data?.libraryError;
+  // The voices on their way to ElevenLabs that no row below says so for.
+  const listed = new Set(fragments.filter((f) => f.personId !== null).map((f) => voiceKey(f.recordingId, f.label)));
+  const adding = Object.entries(naming.adding).flatMap(([key, who]) => (listed.has(key) ? [] : [who]));
+
+  const names = library.data?.names ?? null;
+  const known = voices.data?.profiles ?? [];
+  const profiles: ProfileRow[] = [
+    // A profile the library did not have when it was read may have been added since: not "missing" yet.
+    ...known.map((p: Profile) => ({ ...p, libraryName: names?.[p.id] ?? null, inLibrary: !names ? null : p.id in names ? true : libraryStale ? null : false })),
+    // Profiles made on the ElevenLabs website that no recording has met yet.
+    ...Object.entries(names ?? {})
+      .filter(([id]) => !known.some((p) => p.id === id))
+      .map(([id, libraryName]) => ({ id, personId: null, personName: null, recordings: 0, libraryName, inLibrary: true })),
+  ].sort((a, b) => (a.id < b.id ? -1 : 1));
 
   return (
     <>
       <PageTitle title="Voices" />
       <ErrorNote error={voices.error ?? people.error} />
-      {libraryError && <ErrorNote error={`Could not load the ElevenLabs profiles: ${libraryError}`} />}
+      {library.data?.error && <ErrorNote error={`Could not load the ElevenLabs profiles: ${library.data.error}`} />}
       <Notice text={note} onClose={() => setNote(null)} />
       {!voices.data && !voices.error && <Muted>Loading…</Muted>}
       {voices.data && (
         <>
           <Section
             title="Unknown voices"
-            description="Voices ElevenLabs did not recognize. Naming one adds it to ElevenLabs, so the next call recognizes it."
+            description="Voices ElevenLabs did not recognize. Naming one adds the sample you heard last to ElevenLabs, so the next call recognizes the voice."
           >
             {unknown.length === 0 ? (
               <Muted>All voices are named.</Muted>
             ) : (
-              <UnknownTable fragments={unknown} people={everyone} onDone={done} />
+              <UnknownTable
+                fragments={unknown}
+                people={everyone}
+                onName={(f, ref, sample) => naming.name(f.recordingId, f.label, ref, sample)}
+                onSkip={async (list) => {
+                  try {
+                    await api.skipVoices(list.map((f) => ({ recordingId: f.recordingId, label: f.label })));
+                    set((v) => ({ ...v, fragments: v.fragments.filter((x) => !list.includes(x)) }));
+                    done(null);
+                  } catch (error) {
+                    setNote(shortError(error instanceof Error ? error.message : String(error)));
+                  }
+                }}
+              />
+            )}
+            {adding.length > 0 && (
+              <p className="mt-2 text-sm">
+                <AddingNote who={[...new Set(adding)].join(', ')} />
+              </p>
             )}
           </Section>
 
-          <NotInElevenLabs fragments={fragments} minSpeechSeconds={voices.data.minSpeechSeconds} onDone={done} />
+          <NotInElevenLabs fragments={fragments} minSpeechSeconds={voices.data.minSpeechSeconds} naming={naming} onDone={done} />
 
           <Section
             title="ElevenLabs profiles"
             description="The voices in the ElevenLabs speaker library and whose each one is. A person can have several."
           >
-            {voices.data.profiles.length === 0 ? (
-              <Muted>No profiles yet: name a voice above to add the first one.</Muted>
+            {profiles.length === 0 ? (
+              <Muted>{library.data || library.error ? 'No profiles yet: name a voice above to add the first one.' : 'Loading…'}</Muted>
             ) : (
-              <ProfilesTable profiles={voices.data.profiles} people={everyone} onChange={done} />
+              <ProfilesTable profiles={profiles} people={everyone} onChange={done} />
             )}
           </Section>
         </>
@@ -68,7 +129,7 @@ export function VoicesPage() {
 function Columns() {
   return (
     <colgroup>
-      <col className="w-10" />
+      <col className="w-24" />
       <col className="w-32" />
       <col />
       <col className="w-20" />
@@ -101,56 +162,92 @@ function RecordingCell({ fragment: f, more = 0 }: { fragment: Fragment; more?: n
       <Link to={`/recordings/${f.recordingId}`} className="rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
         <Time iso={f.startedAt} fallback={f.recordingId} />
       </Link>
-      {f.app && <span className="text-muted-foreground"> · {f.app}</span>}
+      {(f.title ?? f.app) && <span className="text-muted-foreground"> · {f.title ?? f.app}</span>}
       {more > 0 && <span className="text-muted-foreground"> · +{more} more</span>}
     </TableCell>
   );
 }
 
-function UnknownTable({ fragments, people, onDone }: { fragments: Fragment[]; people: Person[]; onDone: (status: string) => void }) {
+function UnknownTable({
+  fragments,
+  people,
+  onName,
+  onSkip,
+}: {
+  fragments: Fragment[];
+  people: Person[];
+  /** `sample`: which of the voice's samples was heard last. */
+  onName: (fragment: Fragment, ref: Parameters<typeof api.nameVoice>[2], sample: number) => Promise<void>;
+  onSkip: (fragments: Fragment[]) => Promise<void>;
+}) {
+  const [samples, setSamples] = useState<Record<string, number>>({});
+  const skipAll = () => {
+    const question =
+      `Leave all ${fragments.length} unknown voices unnamed?\n\n` +
+      'They are not offered for naming again and not added to ElevenLabs. On a recording\'s page each can still be named after all.';
+    if (confirm(question)) void onSkip(fragments);
+  };
   return (
-    <Table className="min-w-[39rem] table-fixed">
-      <Columns />
-      <VoiceHeader last="Who is it" />
-      <TableBody>
-        {fragments.map((f) => {
-          const name = `Voice ${f.label.replace('speaker_', '')}`;
-          const where = `${name} (${when(f.startedAt)})`;
-          return (
-            <TableRow key={`${f.recordingId}/${f.label}`}>
-              <TableCell className="pr-0">
-                <PlayButton src={sampleUrl(f.recordingId, f.label)} label={where} />
-              </TableCell>
-              <TableCell className="font-medium text-muted-foreground" title={f.label}>
-                {name}
-              </TableCell>
-              <RecordingCell fragment={f} />
-              <TableCell className="text-right tabular-nums">{duration(f.seconds)}</TableCell>
-              <TableCell>
-                <div className="flex items-center gap-1">
-                  <PersonPicker
-                    people={people}
-                    action="Name"
-                    label={`Who is ${where}`}
-                    onSubmit={async (ref) => onDone((await api.assignVoice(f.recordingId, f.label, ref)).status)}
+    <>
+      <Table className="min-w-[42rem] table-fixed">
+        <Columns />
+        <VoiceHeader last="Who is it" />
+        <TableBody>
+          {fragments.map((f) => {
+            const key = voiceKey(f.recordingId, f.label);
+            const name = `Voice ${f.label.replace('speaker_', '')}`;
+            const where = `${name} (${when(f.startedAt)})`;
+            return (
+              <TableRow key={key}>
+                <TableCell className="pr-0">
+                  <SamplePlayer
+                    recordingId={f.recordingId}
+                    label={f.label}
+                    name={where}
+                    sample={samples[key] ?? 0}
+                    onSample={(n) => setSamples((all) => ({ ...all, [key]: n }))}
                   />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 shrink-0 px-2"
-                    title="Several people under one label, or nobody worth naming: stop offering this voice"
-                    onClick={async () => onDone((await api.skipVoice(f.recordingId, f.label, true)).status)}
-                  >
-                    Skip
-                  </Button>
-                </div>
-              </TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
+                </TableCell>
+                <TableCell className="font-medium text-muted-foreground" title={f.label}>
+                  {name}
+                </TableCell>
+                <RecordingCell fragment={f} />
+                <TableCell className="text-right tabular-nums">{duration(f.seconds)}</TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-1">
+                    <PersonPicker people={people} action="Name" label={`Who is ${where}`} onSubmit={(ref) => onName(f, ref, samples[key] ?? 0)} />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 shrink-0 px-2"
+                      title="Several people under one label, or nobody worth naming: stop offering this voice"
+                      onClick={() => onSkip([f])}
+                    >
+                      Skip
+                    </Button>
+                  </div>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+      {fragments.length > 1 && (
+        <div className="mt-2 flex justify-end">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2"
+            title="Leave every voice in this list unnamed: they are not offered again and not added to ElevenLabs"
+            onClick={skipAll}
+          >
+            Skip all {plural(fragments.length, 'voice')}
+          </Button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -161,11 +258,13 @@ function UnknownTable({ fragments, people, onDone }: { fragments: Fragment[]; pe
 function NotInElevenLabs({
   fragments,
   minSpeechSeconds,
+  naming,
   onDone,
 }: {
   fragments: Fragment[];
   minSpeechSeconds: number;
-  onDone: (status: string) => void;
+  naming: { adding: Adding; register: (recordingId: string, label: string, sample: number, who: string) => Promise<void> };
+  onDone: (status: string | null) => void;
 }) {
   const byPerson = new Map<string, Fragment[]>();
   for (const f of fragments) {
@@ -179,7 +278,7 @@ function NotInElevenLabs({
       title="Not in ElevenLabs yet"
       description="People with a name here whose voice ElevenLabs does not know yet: yours, or voices with too little solo speech to add."
     >
-      <Table className="min-w-[39rem] table-fixed">
+      <Table className="min-w-[42rem] table-fixed">
         <Columns />
         <VoiceHeader last="" />
         <TableBody>
@@ -195,7 +294,8 @@ function NotInElevenLabs({
                 <div className="flex flex-wrap items-center gap-1">
                   <AddToElevenLabs
                     tooShort={f.seconds < minSpeechSeconds}
-                    onAdd={async () => onDone((await api.assignVoice(f.recordingId, f.label, { personId: f.personId! })).status)}
+                    adding={voiceKey(f.recordingId, f.label) in naming.adding}
+                    onAdd={() => void naming.register(f.recordingId, f.label, 0, f.personName ?? f.label)}
                   />
                   {f.match === 'manual' && (
                     <Button
@@ -204,7 +304,10 @@ function NotInElevenLabs({
                       size="sm"
                       className="h-7 shrink-0 px-2"
                       title="Take the name off this voice: it is unknown again and can be named anew or skipped"
-                      onClick={async () => onDone((await api.unnameVoice(f.recordingId, f.label)).status)}
+                      onClick={async () => {
+                        await api.unnameVoice(f.recordingId, f.label).catch(() => {});
+                        onDone(null);
+                      }}
                     >
                       Remove name
                     </Button>
@@ -219,7 +322,7 @@ function NotInElevenLabs({
   );
 }
 
-function ProfilesTable({ profiles, people, onChange }: { profiles: Profile[]; people: Person[]; onChange: (message: string) => void }) {
+function ProfilesTable({ profiles, people, onChange }: { profiles: ProfileRow[]; people: Person[]; onChange: (message: string) => void }) {
   return (
     <Table className="min-w-[36rem]">
       <TableHeader>
@@ -281,7 +384,7 @@ function ProfilesTable({ profiles, people, onChange }: { profiles: Profile[]; pe
   );
 }
 
-function DeleteProfileButton({ profile: p, onDone }: { profile: Profile; onDone: (message: string) => void }) {
+function DeleteProfileButton({ profile: p, onDone }: { profile: ProfileRow; onDone: (message: string) => void }) {
   const [busy, setBusy] = useState(false);
   const owner = p.personName ?? p.libraryName ?? 'this voice';
   return (

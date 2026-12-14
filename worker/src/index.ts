@@ -5,8 +5,8 @@
 // created and its transcription started. ElevenLabs transcribes it in the background (speaker
 // diarization matched against its speaker library) and each voice is linked to a person.
 // The browser interface (web/, built into dist/web and served as static assets after the sign-in
-// check) uses the JSON API under /api: recordings, people, and the voices to name. Naming an unknown
-// voice registers a sample of it in the speaker library, so the next call recognizes it.
+// check) uses the JSON API under /api: recordings, people, and the voices to name. After an unknown
+// voice is named, a sample of it is registered in the speaker library, so the next call recognizes it.
 // /mcp is an MCP server over the same data, read-only, for Claude, ChatGPT and other clients; they
 // connect with OAuth (src/oauth.ts) after the same Google sign-in.
 import { Hono } from 'hono';
@@ -30,7 +30,21 @@ import {
   transcriptResult,
   uploadPart,
 } from './recordings.ts';
-import { assignSpeaker, deleteProfile, linkProfile, profileSample, skipSpeaker, unnameSpeaker, voiceSample, voicesOverview } from './voices.ts';
+import {
+  attention,
+  deleteProfile,
+  libraryOverview,
+  linkProfile,
+  nameSpeaker,
+  profileSample,
+  registerSpeaker,
+  skipSpeaker,
+  skipSpeakers,
+  unnameSpeaker,
+  voiceSample,
+  voiceSampleList,
+  voicesOverview,
+} from './voices.ts';
 
 const HELP = `MeetingRecorder transcription worker
 
@@ -52,9 +66,16 @@ DELETE /api/recordings/:id                  delete the recording, its files and 
 GET    /api/recordings/:id/audio            the whole recording (answers Range requests)
 POST   /api/recordings/:id/transcribe       transcribe a recording that is not transcribed yet (?force=1: again)
 GET    /api/recordings/:id/speakers/:label/sample
-                                            the audio of one voice (audio/aac)
-PUT    /api/recordings/:id/speakers/:label  {"personId":"per_..."} or {"name":"Maria Ivanova"}: who this voice is;
-                                            an unknown voice (speaker_N) is registered in the speaker library
+                                            the audio of one voice (audio/aac): its best sample, or with
+                                            ?n=1, 2, ... the next best ones
+GET    /api/recordings/:id/speakers/:label/samples
+                                            the samples of the voice to choose from: where each starts, how long
+PUT    /api/recordings/:id/speakers/:label  {"personId":"per_..."} or {"name":"Maria Ivanova"}: who this voice is.
+                                            Answers at once; "register": true says the voice has no profile in
+                                            the speaker library and can be registered:
+POST   /api/recordings/:id/speakers/:label/register
+                                            {"sample":0}: register the named voice in the speaker library from
+                                            that sample of it, so later calls recognize it (takes seconds)
 DELETE /api/recordings/:id/speakers/:label  take the name off a voice named by hand that has no profile
 POST   /api/recordings/:id/speakers/:label/skip   leave an unknown voice unnamed (several people under one label);
                                             DELETE takes that back
@@ -62,7 +83,10 @@ GET    /api/people                          everyone heard so far, with their sp
 PATCH  /api/people/:id                      {"name":"Maria Ivanova"}: rename
 DELETE /api/people/:id                      delete the person and their speaker library profiles
 POST   /api/people/:id/merge                {"into":"per_..."}: person :id is the same as that person
-GET    /api/voices                          unregistered voices of recordings, and all library profiles
+GET    /api/voices                          unregistered voices of recordings, and the library profiles known here
+POST   /api/voices/skip                     {"voices":[{"recordingId","label"}]}: leave these unknown voices unnamed
+GET    /api/library                         the profiles in the ElevenLabs speaker library: id and name
+GET    /api/attention                       how many unknown voices wait for a name
 PUT    /api/profiles/:voiceId               {"personId":"per_..."} or {"name":"..."}: whose voice a library profile is
 GET    /api/profiles/:voiceId/sample        what a library profile sounds like (audio/aac)
 DELETE /api/profiles/:voiceId               delete a profile from the speaker library
@@ -121,13 +145,23 @@ api.patch('/recordings/:id', async (c) => c.json(await renameRecording(c.env, re
 api.delete('/recordings/:id', async (c) => c.json(await deleteRecording(c.env, recordingId(c.req.param('id')))));
 api.get('/recordings/:id/audio', (c) => recordingAudio(c.env, recordingId(c.req.param('id')), c.req.raw));
 api.post('/recordings/:id/transcribe', async (c) => c.json(await transcribeRecording(c.env, recordingId(c.req.param('id')), new URL(c.req.url))));
-api.get('/recordings/:id/speakers/:label/sample', (c) => voiceSample(c.env, recordingId(c.req.param('id')), c.req.param('label')));
+api.get('/recordings/:id/speakers/:label/sample', (c) =>
+  voiceSample(c.env, recordingId(c.req.param('id')), c.req.param('label'), sampleIndex(c.req.query('n'))),
+);
+api.get('/recordings/:id/speakers/:label/samples', async (c) => c.json(await voiceSampleList(c.env, recordingId(c.req.param('id')), c.req.param('label'))));
 api.post('/recordings/:id/speakers/:label/skip', async (c) => c.json(await skipSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'), true)));
 api.delete('/recordings/:id/speakers/:label/skip', async (c) => c.json(await skipSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'), false)));
 api.delete('/recordings/:id/speakers/:label', async (c) => c.json(await unnameSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'))));
 api.put('/recordings/:id/speakers/:label', async (c) => {
   const ref = personRef(await readJson(c.req.raw));
-  return c.json(await assignSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'), ref, new URL(c.req.url)));
+  return c.json(await nameSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'), ref));
+});
+api.post('/recordings/:id/speakers/:label/register', async (c) => {
+  const body = await readJson(c.req.raw).catch(() => ({}) as Record<string, unknown>);
+  const work = registerSpeaker(c.env, recordingId(c.req.param('id')), c.req.param('label'), sampleIndex(body.sample));
+  // It goes on when the page that asked is closed meanwhile: the voice is not left half registered.
+  c.executionCtx.waitUntil(work.catch(() => {}));
+  return c.json(await work);
 });
 
 api.post('/uploads', async (c) => c.json(await startUpload(c.env, await readJson(c.req.raw))));
@@ -149,6 +183,9 @@ api.post('/people/:id/merge', async (c) => {
 });
 
 api.get('/voices', async (c) => c.json(await voicesOverview(c.env)));
+api.post('/voices/skip', async (c) => c.json(await skipSpeakers(c.env, await readJson(c.req.raw))));
+api.get('/library', async (c) => c.json(await libraryOverview(c.env)));
+api.get('/attention', async (c) => c.json(await attention(c.env)));
 api.put('/profiles/:voiceId', async (c) => c.json(await linkProfile(c.env, voiceId(c.req.param('voiceId')), personRef(await readJson(c.req.raw)))));
 api.get('/profiles/:voiceId/sample', (c) => profileSample(c.env, voiceId(c.req.param('voiceId'))));
 api.delete('/profiles/:voiceId', async (c) => c.json(await deleteProfile(c.env, voiceId(c.req.param('voiceId')))));
@@ -179,6 +216,12 @@ function wantsHtml(request: Request): boolean {
 function recordingId(value: string): string {
   if (!isId(value, 'rec')) throw new HttpError(400, 'Invalid recording id');
   return value;
+}
+
+/** Which of a voice's samples: 0 (the best) unless a whole number from 0 up is given. */
+function sampleIndex(value: unknown): number {
+  const n = typeof value === 'string' && /^\d{1,4}$/.test(value) ? Number(value) : value;
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < 10_000 ? n : 0;
 }
 
 function voiceId(value: string): string {

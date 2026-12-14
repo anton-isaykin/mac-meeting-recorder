@@ -49,10 +49,15 @@ them (the tooltip has the full date and zone).
 
 - **Recordings**: every call, with what still waits for you (voices to name, a failed
   transcription) and what transcribing it cost, plus the total. A recording being transcribed updates by itself.
-- **A recording**: what transcribing it cost, its voices, each with a player for its solo speech and a field to name an unknown
-  one, and the transcript (`Name: words` per turn), which can be copied.
-- **Voices**: unknown voices of all recordings; naming one adds it to the ElevenLabs speaker library
-  and updates the transcript. Below, people with a name here whose voice ElevenLabs does not know
+- **A recording**: what transcribing it cost, the voices that still wait for a name, each with a player for its
+  solo speech and a field to say who it is, and the transcript (`Name: words` per turn), which can be copied. The
+  voices that need nothing from you are one line ("Also heard: …"); "Show all voices" opens the full table, where a
+  wrongly recognized voice can be given to someone else. Naming a voice is saved at once and the next unknown voice
+  gets the cursor; the ElevenLabs profile is added in the background. The player's second button steps through
+  other samples of the same voice, should the first one be unclean: the one heard last is the one registered.
+  "Skip all" leaves every unknown voice of the recording unnamed in one go.
+- **Voices**: unknown voices of all recordings, named the same way (or all skipped at once). Below, people with
+  a name here whose voice ElevenLabs does not know
   yet (yours, or too short), one row per person, and every library profile with the person it
   belongs to: reassign a profile (one made on the ElevenLabs website, say), or delete one. The
   header shows how many unknown voices wait.
@@ -77,13 +82,20 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | `PUT /api/uploads/:id/parts/:n?uploadId=…` | part `n` of the file (`partBytes` long, the last one shorter): a request may carry at most 100 MB, so the file goes into an R2 multipart upload |
 | `POST /api/uploads/:id/complete` | `{"uploadId", "parts": [{"partNumber", "etag"}], "startedAt", "durationSeconds", "app", "title", "sourceId", "levels"}`: joins the parts and creates the recording, not transcribed yet. `startedAt` is when the call started, ISO 8601 with its zone; `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) is the loudness of both channels, measured by the app |
 | `DELETE /api/uploads/:id?uploadId=…` | gives up an upload |
-| `GET /api/recordings/:id/speakers/:label/sample` | the audio of one voice where it speaks alone (`audio/aac`) |
-| `PUT /api/recordings/:id/speakers/:label` | `{"personId": "per_…"}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. An unknown voice (`speaker_N`) is registered in the speaker library (see below) |
+| `GET /api/recordings/:id/speakers/:label/samples` | the samples a voice has to choose from, best first: `{"samples": [{"start", "seconds", "pieces"}]}` |
+| `GET /api/recordings/:id/speakers/:label/sample?n=0` | the audio of sample `n` of a voice: where it speaks alone (`audio/aac`) |
+| `PUT /api/recordings/:id/speakers/:label` | `{"personId": "per_…"}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. Only the database is touched, so it answers at once: `{"status", "speakers", "register"}`; `register` says that the voice has no library profile yet and can get one |
+| `POST /api/recordings/:id/speakers/:label/register` | `{"sample": 0}`: registers a named voice in the speaker library from that sample (see below). Answers `outcome`: `registered`, `known` (ElevenLabs has this person already), `conflict` (it takes the sample for someone else) or `short` |
+| `DELETE /api/recordings/:id/speakers/:label` | takes the name off a voice that has no library profile |
+| `POST`, `DELETE /api/recordings/:id/speakers/:label/skip` | leaves an unknown voice unnamed ("Unknown"), or takes that back |
 | `GET /api/people` | everyone heard so far: id, name, ElevenLabs profiles, number of recordings |
 | `PATCH /api/people/:id` | `{"name": "Maria Ivanova"}`: rename |
 | `DELETE /api/people/:id` | deletes the person and their speaker library profiles; their voices in recordings become unnamed again (naming one registers it anew). Not for yourself |
 | `POST /api/people/:id/merge` | `{"into": "per_…"}`: this person is the same as that one (voices and profiles move there) |
-| `GET /api/voices` | voices of recordings that are not in the speaker library, and every library profile with its person |
+| `GET /api/voices` | voices of recordings that are not in the speaker library, and the library profiles known here with their people (from the database alone) |
+| `POST /api/voices/skip` | `{"voices": [{"recordingId", "label"}]}`: leaves these unknown voices unnamed, all at once |
+| `GET /api/library` | the names of the profiles ElevenLabs has right now (`{"names": {"<profile id>": "<name>"}}`), to spot profiles missing on either side |
+| `GET /api/attention` | `{"unknownVoices": 3}`: how many voices wait for a name |
 | `PUT /api/profiles/:voiceId` | `{"personId": "per_…"}` or `{"name": "..."}`: whose voice a library profile is (several profiles may belong to one person) |
 | `GET /api/profiles/:voiceId/sample` | what a library profile sounds like (`audio/aac`): the sample it was registered from, or, for an older profile or one made on the website, the voice cut again from a recording where ElevenLabs recognized it (header `x-sample`) |
 | `DELETE /api/profiles/:voiceId` | deletes a profile from the speaker library; recordings keep who their voices are |
@@ -143,25 +155,44 @@ any other voice `speaker_0`, `speaker_1`, … (labels that mean nothing across r
    remarks of a quick exchange, said by several people, that ElevenLabs filed under one label.
 
 **Naming a voice.** Open the Voices page (the console prints the link), listen to each voice and
-pick a person or type a new name. For an unknown voice
-(`speaker_N`) the worker then:
+pick a person or type a new name. The name is saved at once (the database only), and the transcript
+shows it right away. For an unknown voice (`speaker_N`) the page then asks for the profile, which
+takes ElevenLabs a few seconds, and the worker:
 
-- cuts the one piece of the recording where that voice speaks alone longest and cleanest (up to
-  55 s; no other voice, sound event or pause over a second in it, since someone the transcript has
-  no words for may talk in a pause) out of the `.m4a`, without decoding it (AAC frames copied into
-  an ADTS stream, `src/mp4.ts`). When that piece is shorter than 10 s, the next
-  longest pieces are added until there are 10 s, but never a piece shorter than 4 s. A voice
+- cuts the sample out of the `.m4a`, without decoding it (AAC frames copied into
+  an ADTS stream, `src/mp4.ts`). A sample is one piece of up to 30 s where that voice speaks alone,
+  and the cleanest such piece rather than the longest: 15 s of clean speech are worth more than 30 s
+  with somebody's "mm-hmm" in them (see below). When the best piece is shorter than 10 s, the next
+  clean pieces are added until there are 10 s, but never a piece shorter than 4 s. A voice
   with less than 4 s in such a piece is named but not registered. A voice that is several people
-  under one label can be left unnamed (Skip): it is called "Unknown" and no longer waits for a name. The library wants more than 10 s, so a
+  under one label can be left unnamed (Skip): it is called "Unknown" (several of them in one recording:
+  "Unknown 0", "Unknown 2", after their labels) and no longer waits for a name. The library wants more than 10 s, so a
   shorter sample gets silence at the end (silent AAC frames) until it is 11.5 s long;
 - registers the sample as a new profile `voi_…` in the speaker library (every sample of a person is
   a profile of its own);
-- relabels the stored ElevenLabs transcript in R2 (`speaker_N` → the profile id), so the recording
-  looks as if ElevenLabs had recognized the voice right away. Nothing is transcribed again.
+- links the voice of this recording to the profile, as if ElevenLabs had recognized it right away.
+  The stored transcript is not touched and nothing is transcribed again.
 
 The library refuses a sample that is too similar to an existing profile. If that profile is the
-same person's, the voice simply gets that profile's id; if it is someone else's, the voice is named
-without registering it, and the answer says which profile ElevenLabs confused it with.
+same person's, the voice simply gets that profile's id; if it is someone else's, the voice keeps its
+name without a profile, and the answer says which profile ElevenLabs confused it with. When the
+registration fails, the voice stays named and "Add to ElevenLabs" tries again.
+
+**What makes a sample clean** (`voiceSamples` in `src/dialogue.ts`). A sample never holds another
+voice's words, a sound event or a pause over a second, and it keeps a second away from the
+neighbouring turns. Within a monologue, windows of 12, 20 and 30 s are compared: speech counts up
+to 15 s (more adds little), and a window loses for
+
+- the other channel being heard while the voice speaks: you over a remote voice, or anyone remote
+  over you. "Heard" is relative to that channel's own quiet level in this recording, since a noisy
+  microphone or the loudspeakers' echo in it is not somebody talking;
+- sound in its pauses (a cough, a remark the transcript has no words for);
+- the pauses themselves.
+
+Words filed under a remote voice while only the microphone is heard are not that voice's: they end
+its monologue. This needs the channel levels the app sends; without them (a browser upload) only
+the words' timings count. Every voice gets up to 8 such samples, best first, no two overlapping, so
+that a bad first one can be replaced by ear.
 
 **Transcript.** What was said is kept in one place, and not in the database: the file
 `recordings/<recording id>/transcript.json` in R2, every word as `[voice label, start, end, text]`

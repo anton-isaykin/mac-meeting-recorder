@@ -146,8 +146,19 @@ export const isAnonymousLabel = (label: string): boolean => /^speaker_\d+$/.test
 export const SAMPLE_MIN_SPEECH_SECONDS = 4;
 /** A sample with this much of the voice needs no more pieces: what the speaker library asks for. */
 export const SAMPLE_ENOUGH_SECONDS = 10;
-/** A sample is at most this long: the speaker library takes up to a minute. */
-export const SAMPLE_MAX_SECONDS = 55;
+/**
+ * A sample is at most this long. The speaker library takes up to a minute, but a voice is known
+ * from far less, and every second more is another chance of a cough or somebody else in it.
+ */
+export const SAMPLE_MAX_SECONDS = 30;
+/** Seconds of the voice's words a sample aims at; speech beyond that counts for little. */
+const SAMPLE_TARGET_SPEECH_SECONDS = 15;
+const SAMPLE_EXTRA_SPEECH_WEIGHT = 0.1;
+/** The window lengths tried from every word of a stretch. */
+const SAMPLE_WINDOW_SECONDS = [12, 20, SAMPLE_MAX_SECONDS];
+/** One stretch gives at most this many samples to choose from, a voice this many in all. */
+const SAMPLES_PER_STRETCH = 3;
+const SAMPLES_PER_VOICE = 8;
 /**
  * A pause longer than this ends a piece: somebody the transcript has no words for (an "mm-hmm",
  * which we ask ElevenLabs to leave out) may be talking in it.
@@ -160,10 +171,30 @@ const SAMPLE_MAX_PAUSE_SECONDS = 1;
  */
 const SAMPLE_GUARD_SECONDS = 1;
 const SAMPLE_PADDING_SECONDS = 0.15;
-/** The other channel is heard over the voice when it is louder than this and not far below the voice's own channel. */
-const SAMPLE_CROSSTALK_FLOOR_DB = -45;
-/** A second with the other channel heard (you saying "mm-hmm", typing) costs this many seconds of speech. */
-const SAMPLE_CROSSTALK_WEIGHT = 3;
+/**
+ * The other channel is heard over a voice when it is this much louder than it usually is while the
+ * voice speaks (its noise, or the echo of the voice from the loudspeakers), on its own and next to
+ * the voice...
+ */
+const SAMPLE_HEARD_ABOVE_USUAL_DB = 10;
+/** ...and not this far below the voice itself, where nobody would hear it. */
+const SAMPLE_HEARD_BELOW_VOICE_DB = 30;
+/**
+ * A second with the other channel heard (you saying "mm-hmm", typing) costs this many seconds of
+ * speech: a shorter sample without it is the better one.
+ */
+const SAMPLE_FOREIGN_WEIGHT = 20;
+/** Sound on the voice's own channel between its words is this close to the voice's loudness. */
+const SAMPLE_SOUND_BELOW_VOICE_DB = 15;
+/** Only pauses this long are listened to, this far from the words around them: word timings are not exact. */
+const SAMPLE_GAP_MIN_SECONDS = 0.5;
+const SAMPLE_GAP_MARGIN_SECONDS = 0.15;
+/** A second of such sound (a filler the transcript leaves out, a cough, somebody else) costs this much. */
+const SAMPLE_GAP_SOUND_WEIGHT = 4;
+/** A second of silence inside a sample costs this much: fluent speech is the better sample. */
+const SAMPLE_PAUSE_WEIGHT = 0.2;
+/** A piece with more dirt than this (in seconds of speech it costs) is not joined to another one. */
+const SAMPLE_JOIN_MAX_DIRT = 1;
 /** Windows this close to the best score are as good; the one nearest the middle of the monologue wins. */
 const SAMPLE_SCORE_TOLERANCE = 0.05;
 
@@ -184,56 +215,92 @@ interface SamplePiece {
   end: number;
   /** Seconds covered by the voice's words. */
   speech: number;
-  /** Speech minus a penalty for the other channel heard over it. */
+  /** What the piece has that a sample should not, in the seconds of speech it costs. */
+  dirt: number;
+  /** What the speech is worth as a sample, minus the dirt. */
   score: number;
 }
 
+/** What the channel levels say about one voice; says nothing without levels or for a voice on both channels. */
+interface Hearing {
+  /** Whether a word at [start, end] sounds on the voice's own channel, not on the other one. */
+  own(start: number, end: number): boolean;
+  /** Seconds of [start, end] in which the other channel is heard. */
+  foreign(start: number, end: number): number;
+  /** Seconds of [start, end] with sound on the voice's own channel. */
+  sound(start: number, end: number): number;
+}
+
+const DEAF: Hearing = { own: () => true, foreign: () => 0, sound: () => 0 };
+
 /**
- * The audio that goes to the speaker library as a voice sample, and that the interface plays for an
- * unknown voice: one uninterrupted piece of up to `maxSeconds`, or a few shorter ones, or nothing.
- * Short pieces from many places put together are how several people end up in one "voice".
+ * The samples of one voice to choose from, best first: each is the audio that can go to the speaker
+ * library and that the interface plays for an unknown voice. A sample is one uninterrupted piece of
+ * up to `SAMPLE_MAX_SECONDS`, or a few shorter ones for a voice that never talks long; a voice that
+ * never speaks alone has none. Short pieces from many places put together are how several people
+ * end up in one "voice", and a long piece is not better than a clean one.
  *
  * 1. The voice's solo stretches: its words with no other voice, sound event or pause longer than
- *    `SAMPLE_MAX_PAUSE_SECONDS` in between.
+ *    `SAMPLE_MAX_PAUSE_SECONDS` in between. With channel levels, a word that sounds on the other
+ *    channel (yours filed under a remote voice, or the reverse) counts as another voice.
  * 2. In each stretch, a guard second next to another voice is skipped (less in a short turn), and
- *    every window of up to `maxSeconds` that starts and ends on a word is scored: seconds of speech,
- *    minus a penalty for the moments the other channel of the recording is heard over the voice
- *    (with channel levels). Among windows nearly as good as the best, the one nearest the middle of
- *    the stretch is taken, so a five-minute monologue gives a minute from its middle.
- * 3. The best window of all stretches is the sample. When it is shorter than
- *    `SAMPLE_ENOUGH_SECONDS`, the next best windows of other stretches are added until there is
- *    that much, but only windows of `SAMPLE_MIN_SPEECH_SECONDS` or more: a shorter one is too
- *    little to be sure whose voice it is, so it is never joined to anything.
+ *    windows of several lengths that start and end on a word are scored: the seconds of speech, up
+ *    to `SAMPLE_TARGET_SPEECH_SECONDS` (more adds little), minus the dirt. Dirt is, with channel
+ *    levels, the moments the other channel is heard (you saying "mm-hmm" under a remote voice) and
+ *    sound in the pauses between the voice's words (a cough, a filler, somebody the transcript has
+ *    no words for); and always the pauses themselves, a little. Among windows nearly as good as the
+ *    best, the one nearest the middle of the stretch is taken. A long stretch gives a few windows
+ *    that do not overlap.
+ * 3. Every piece of at least `SAMPLE_MIN_SPEECH_SECONDS` is a sample, the best first. When the best
+ *    one is shorter than `SAMPLE_ENOUGH_SECONDS`, the first sample is that piece with the next best
+ *    clean ones added until there is enough, but never a piece under the minimum: it is too little
+ *    to be sure whose voice it is. A voice with no piece of the minimum has its best piece alone.
  */
-export function sampleSpans(words: SttWord[], label: string, maxSeconds: number, levels: Levels | null = null): [number, number][] {
-  const crosstalk = crosstalkSeconds(words, label, levels);
+export function voiceSamples(words: SttWord[], label: string, levels: Levels | null = null): [number, number][][] {
+  const hearing = hearingOf(words, label, levels);
   const pieces: SamplePiece[] = [];
-  for (const turn of soloTurns(words, label)) {
-    const piece = bestWindow(turn, true, maxSeconds, crosstalk) ?? bestWindow(turn, false, maxSeconds, crosstalk);
-    if (piece) pieces.push(piece);
+  for (const turn of soloTurns(words, label, hearing)) {
+    const guarded = bestWindows(turn, true, hearing);
+    pieces.push(...(guarded.length > 0 ? guarded : bestWindows(turn, false, hearing)));
   }
   if (pieces.length === 0) return [];
-  pieces.sort((x, y) => y.score - x.score || y.speech - x.speech || x.start - y.start);
+  // Equally good pieces stay in the order they were found in: of one stretch, the middle one first.
+  pieces.sort((x, y) => y.score - x.score);
   const seconds = (piece: SamplePiece) => piece.end - piece.start;
-  const taken = [pieces[0]];
-  let total = seconds(pieces[0]);
-  if (total >= SAMPLE_MIN_SPEECH_SECONDS) {
-    for (const piece of pieces.slice(1)) {
+  const span = (piece: SamplePiece): [number, number] => [piece.start, piece.end];
+  const samples: [number, number][][] = [];
+  const best = pieces[0];
+  if (seconds(best) < SAMPLE_MIN_SPEECH_SECONDS) {
+    // Nothing long enough to tell whose voice it is: the one piece is all there is to hear.
+    return [[span(best)]];
+  }
+  const usable = pieces.filter((piece) => seconds(piece) >= SAMPLE_MIN_SPEECH_SECONDS);
+  if (seconds(best) < SAMPLE_ENOUGH_SECONDS) {
+    const taken = [best];
+    let total = seconds(best);
+    for (const piece of usable) {
       if (total >= SAMPLE_ENOUGH_SECONDS) break;
-      if (seconds(piece) < SAMPLE_MIN_SPEECH_SECONDS || total + seconds(piece) > maxSeconds) continue;
+      if (piece === best || piece.dirt > SAMPLE_JOIN_MAX_DIRT || total + seconds(piece) > SAMPLE_MAX_SECONDS) continue;
       taken.push(piece);
       total += seconds(piece);
     }
+    if (taken.length > 1) samples.push(taken.sort((x, y) => x.start - y.start).map(span));
   }
-  return taken.sort((x, y) => x.start - y.start).map((piece): [number, number] => [piece.start, piece.end]);
+  for (const piece of usable) samples.push([span(piece)]);
+  return samples.slice(0, SAMPLES_PER_VOICE);
 }
 
-/** How long the voice's sample is, in seconds: 0 when it never speaks alone. */
-export function sampleSeconds(words: SttWord[], label: string, maxSeconds: number, levels: Levels | null = null): number {
-  return sampleSpans(words, label, maxSeconds, levels).reduce((sum, [start, end]) => sum + end - start, 0);
+/** The best sample of a voice (see `voiceSamples`): empty when it never speaks alone. */
+export function sampleSpans(words: SttWord[], label: string, levels: Levels | null = null): [number, number][] {
+  return voiceSamples(words, label, levels)[0] ?? [];
 }
 
-function soloTurns(words: SttWord[], label: string): SoloTurn[] {
+/** How long the voice's best sample is, in seconds: 0 when it never speaks alone. */
+export function sampleSeconds(words: SttWord[], label: string, levels: Levels | null = null): number {
+  return sampleSpans(words, label, levels).reduce((sum, [start, end]) => sum + end - start, 0);
+}
+
+function soloTurns(words: SttWord[], label: string, hearing: Hearing): SoloTurn[] {
   // The voice's turns: its words between two other voices (or sound events).
   const turns: { words: [number, number][]; after: number; before: number }[] = [];
   let current: (typeof turns)[number] | null = null;
@@ -241,7 +308,7 @@ function soloTurns(words: SttWord[], label: string): SoloTurn[] {
   for (const word of words) {
     if (word.type === 'spacing' || word.start == null || word.end == null) continue;
     const end = Math.max(word.end, word.start);
-    if (word.type === 'word' && word.speaker_id === label) {
+    if (word.type === 'word' && word.speaker_id === label && hearing.own(word.start, end)) {
       if (!current) {
         current = { words: [], after: otherEnd, before: Infinity };
         turns.push(current);
@@ -275,56 +342,117 @@ function soloTurns(words: SttWord[], label: string): SoloTurn[] {
 }
 
 /**
- * Seconds of [start, end] in which the channel that is not this voice's own is heard over it.
- * Always 0 without levels, or when the voice is not clearly on one channel.
+ * What the channel levels say about a voice that is clearly on one channel: the microphone (you) or
+ * system audio (everyone else). The other channel is "heard" relative to what it usually carries
+ * while the voice speaks, so a noisy microphone or the echo of loudspeakers in it is not taken for
+ * somebody talking.
  */
-function crosstalkSeconds(words: SttWord[], label: string, levels: Levels | null): (start: number, end: number) => number {
-  if (!levels) return () => 0;
+function hearingOf(words: SttWord[], label: string, levels: Levels | null): Hearing {
+  if (!levels) return DEAF;
   const share = speakerStats(words, levels).find((s) => s.label === label)?.micShare ?? null;
-  if (share === null || (share < ME_MIN_SHARE && share > 1 - ME_MIN_SHARE)) return () => 0;
+  if (share === null || (share < ME_MIN_SHARE && share > 1 - ME_MIN_SHARE)) return DEAF;
   const [own, other] = share >= ME_MIN_SHARE ? [levels.mic, levels.system] : [levels.system, levels.mic];
   const n = Math.min(own.length, other.length);
-  const heard = new Float64Array(n + 1);
-  for (let i = 0; i < n; i++) {
-    const loud = other[i] >= SAMPLE_CROSSTALK_FLOOR_DB && other[i] > own[i] - DOMINANCE_DB;
-    heard[i + 1] = heard[i] + (loud ? 1 : 0);
-  }
   const step = levels.windowMs / 1000;
-  const at = (t: number) => Math.min(n, Math.max(0, t));
-  return (start, end) => {
-    const a = at(Math.floor(start / step));
-    const b = at(Math.ceil(end / step));
-    return b > a ? (heard[b] - heard[a]) * step : 0;
+  const first = (t: number) => Math.min(n, Math.max(0, Math.floor(t / step)));
+  const last = (t: number) => Math.min(n, Math.max(0, Math.ceil(t / step)));
+
+  // How loud the channels usually are while the voice speaks. A quarter of the way up from the
+  // quietest moment is "usual" even when somebody talks over most of the voice's speech.
+  const spoken = new Uint8Array(n);
+  for (const word of words) {
+    if (word.type !== 'word' || word.speaker_id !== label || word.start == null || word.end == null) continue;
+    for (let i = first(word.start); i < last(word.end); i++) spoken[i] = 1;
+  }
+  const during = (value: (i: number) => number, quantile: number) => {
+    const values: number[] = [];
+    for (let i = 0; i < n; i++) if (spoken[i]) values.push(value(i));
+    values.sort((x, y) => x - y);
+    return values.length > 0 ? values[Math.floor((values.length - 1) * quantile)] : -Infinity;
+  };
+  const voice = during((i) => own[i], 0.5);
+  const heardFrom = Math.max(during((i) => other[i], 0.25) + SAMPLE_HEARD_ABOVE_USUAL_DB, voice - SAMPLE_HEARD_BELOW_VOICE_DB);
+  // The echo of a voice from the loudspeakers follows the voice's loudness: it stays as far below it as usual.
+  const heardOver = during((i) => other[i] - own[i], 0.25) + SAMPLE_HEARD_ABOVE_USUAL_DB;
+  const soundFrom = voice - SAMPLE_SOUND_BELOW_VOICE_DB;
+
+  const foreign = new Float64Array(n + 1);
+  const sound = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    foreign[i + 1] = foreign[i] + (other[i] >= heardFrom && other[i] - own[i] >= heardOver ? 1 : 0);
+    sound[i + 1] = sound[i] + (own[i] >= soundFrom ? 1 : 0);
+  }
+  const seconds = (sums: Float64Array) => (start: number, end: number) => {
+    const a = first(start);
+    const b = last(end);
+    return b > a ? (sums[b] - sums[a]) * step : 0;
+  };
+  return {
+    own(start, end) {
+      let against = 0;
+      const a = first(start);
+      const b = Math.max(last(end), a + 1);
+      for (let i = a; i < b && i < n; i++) {
+        if (other[i] - own[i] >= DOMINANCE_DB && other[i] >= SPEECH_FLOOR_DB) against += 1;
+      }
+      return against * 2 <= b - a;
+    },
+    foreign: seconds(foreign),
+    sound: seconds(sound),
   };
 }
 
-/** The best window of up to `maxSeconds` in one stretch, kept away from other voices when `guarded`. */
-function bestWindow(
-  turn: SoloTurn,
-  guarded: boolean,
-  maxSeconds: number,
-  crosstalk: (start: number, end: number) => number,
-): SamplePiece | null {
+/**
+ * The best windows of one stretch that do not overlap, best first, kept away from other voices when
+ * `guarded`. Only the first may be shorter than `SAMPLE_MIN_SPEECH_SECONDS`.
+ */
+function bestWindows(turn: SoloTurn, guarded: boolean, hearing: Hearing): SamplePiece[] {
   const words = guarded ? turn.words.filter(([a, b]) => a >= turn.after + turn.guardAfter && b <= turn.before - turn.guardBefore) : turn.words;
-  if (words.length === 0) return null;
+  if (words.length === 0) return [];
+  // Running sums over the words: seconds spoken, and sound heard in the pauses before each word.
   const spoken = [0];
-  for (const [a, b] of words) spoken.push(spoken[spoken.length - 1] + (b - a));
+  const gapSound = [0];
+  for (let k = 0; k < words.length; k++) {
+    spoken.push(spoken[k] + (words[k][1] - words[k][0]));
+    const pause = k > 0 ? words[k][0] - words[k - 1][1] : 0;
+    const heard = pause >= SAMPLE_GAP_MIN_SECONDS ? hearing.sound(words[k - 1][1] + SAMPLE_GAP_MARGIN_SECONDS, words[k][0] - SAMPLE_GAP_MARGIN_SECONDS) : 0;
+    if (k > 0) gapSound.push(gapSound[k - 1] + heard);
+  }
   const floor = Math.max(turn.after, 0);
   const windows: SamplePiece[] = [];
-  let j = 0;
+  const ends = SAMPLE_WINDOW_SECONDS.map(() => 0);
   for (let i = 0; i < words.length; i++) {
-    j = Math.max(j, i);
-    while (j + 1 < words.length && words[j + 1][1] - words[i][0] + 2 * SAMPLE_PADDING_SECONDS <= maxSeconds) j++;
-    const start = Math.max(words[i][0] - SAMPLE_PADDING_SECONDS, floor);
-    const end = Math.min(words[j][1] + SAMPLE_PADDING_SECONDS, turn.before, start + maxSeconds);
-    const speech = spoken[j + 1] - spoken[i];
-    windows.push({ start, end, speech, score: speech - SAMPLE_CROSSTALK_WEIGHT * crosstalk(start, end) });
+    let previous = -1;
+    for (let l = 0; l < ends.length; l++) {
+      let j = Math.max(ends[l], i);
+      while (j + 1 < words.length && words[j + 1][1] - words[i][0] + 2 * SAMPLE_PADDING_SECONDS <= SAMPLE_WINDOW_SECONDS[l]) j++;
+      ends[l] = j;
+      if (j === previous) continue;
+      previous = j;
+      const start = Math.max(words[i][0] - SAMPLE_PADDING_SECONDS, floor);
+      const end = Math.min(words[j][1] + SAMPLE_PADDING_SECONDS, turn.before, start + SAMPLE_MAX_SECONDS);
+      const speech = spoken[j + 1] - spoken[i];
+      const dirt =
+        SAMPLE_FOREIGN_WEIGHT * hearing.foreign(start, end) +
+        SAMPLE_GAP_SOUND_WEIGHT * (gapSound[j] - gapSound[i]) +
+        SAMPLE_PAUSE_WEIGHT * Math.max(0, words[j][1] - words[i][0] - speech);
+      const worth = Math.min(speech, SAMPLE_TARGET_SPEECH_SECONDS) + SAMPLE_EXTRA_SPEECH_WEIGHT * Math.max(0, speech - SAMPLE_TARGET_SPEECH_SECONDS);
+      windows.push({ start, end, speech, dirt, score: worth - dirt });
+    }
   }
   const best = windows.reduce((m, w) => Math.max(m, w.score), -Infinity);
   const good = best - Math.max(0.5, Math.abs(best) * SAMPLE_SCORE_TOLERANCE);
   const middle = (words[0][0] + words[words.length - 1][1]) / 2;
   const offCenter = (w: SamplePiece) => Math.abs((w.start + w.end) / 2 - middle);
-  return windows.filter((w) => w.score >= good).reduce((x, y) => (offCenter(y) < offCenter(x) ? y : x));
+  // The window nearest the middle counts as the best one of the stretch, which it nearly is.
+  const taken = [{ ...windows.filter((w) => w.score >= good).reduce((x, y) => (offCenter(y) < offCenter(x) ? y : x)), score: best }];
+  windows.sort((x, y) => y.score - x.score);
+  for (const w of windows) {
+    if (taken.length >= SAMPLES_PER_STRETCH) break;
+    if (w.end - w.start < SAMPLE_MIN_SPEECH_SECONDS || taken.some((t) => w.start < t.end && t.start < w.end)) continue;
+    taken.push(w);
+  }
+  return taken;
 }
 
 /** "1:02:03" or "02:03". */

@@ -102,13 +102,19 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   `[voice label, start, end, text]` (a sound event has label `null`), without names. It is never rewritten; reading
   builds the dialogue from it with the current names (`dialogueOf` in `src/store.ts`: plain `Name: words` text for
   reading and indexing, turns with starts for the player). The word timings are kept so that a voice's sample
-  (`sampleSpans`) is worked out whenever it is needed, without paying for another transcription. A voice keeps its
+  (`voiceSamples`) is worked out whenever it is needed, without paying for another transcription. A voice keeps its
   transcript label; its library profile is `recording_speakers.voice_id`.
-- A voice can be left unnamed by hand (`skipSpeaker`, match `skipped`, shown as "Unknown"): for several people under one label. A voice named by hand that got no profile (the library refused it) can be given to another person, lose its name (`unnameSpeaker`) or be skipped.
-- Naming a voice (`assignSpeaker` in `src/voices.ts`): no profile → registered from its sample; a profile made from
-  this very voice and now said to be someone else → the profile moves to that person (`linkProfile`); a profile from
-  elsewhere said to be wrong → the voice leaves it and is registered anew. A new name typed for the mic voice while
-  "Me" is unnamed names "Me".
+- A voice can be left unnamed by hand (`skipSpeaker`, or many at once: `skipSpeakers`, `POST /api/voices/skip`; match `skipped`, shown as "Unknown", several in one recording as "Unknown <label number>", `skippedName`): for several people under one label. A voice named by hand that got no profile (the library refused it) can be given to another person, lose its name (`unnameSpeaker`) or be skipped.
+- Naming a voice is two steps, so that the interface never waits for ElevenLabs (`src/voices.ts`). `nameSpeaker`
+  (`PUT …/speakers/:label`) touches D1 only and answers the recording's voices: a profile that is this person's
+  already stays; a profile made from this very voice and now said to be someone else moves to that person with all
+  its recordings; a profile from elsewhere said to be wrong → the voice leaves it (`manual`). A new name typed for
+  the mic voice while "Me" is unnamed names "Me". Its answer's `register` tells the page to call `registerSpeaker`
+  (`POST …/speakers/:label/register` with the sample's number; kept alive by `waitUntil`), which cuts the sample and
+  adds the library profile, unless the voice was renamed meanwhile. The page updates from these answers
+  (`VoiceChange`: `status`, `speakers`) instead of loading the recording again, and builds the dialogue's names
+  from `speakers` itself. The header's count is `GET /api/attention`; `GET /api/voices` reads D1 only, and what
+  ElevenLabs holds comes separately (`GET /api/library`).
 - Ids (`src/ids.ts`): `<kind>_<Unix seconds in base62><4 random base62>`, e.g. `rec_1xagMG9f3J`; kinds `rec`
   (recordings), `per` (people), `voi` (voice profiles registered here; older or website-made profiles keep
   their ElevenLabs speaker ids). A recording keeps the app's own id (the call's start in UTC, `20261207T213452Z`) as `source_id`: uploads are
@@ -133,7 +139,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   samples in the speaker library, linking and deleting library profiles. `src/people.ts`: people. `src/elevenlabs.ts`: `POST /v1/speech-to-text` with
   `diarize=true` and `use_speaker_library=true`, plus the speaker library calls; the audio streamed from R2 into a hand-built multipart body. ElevenLabs gives up on a request after about two minutes (answer 524), which is what some two hours of audio take it, and audio of more than some 100 MB sent from a Worker does not arrive at all ("Network connection lost" within a second), so only the AAC track goes there, never the whole file (a Voice Memos file or a video carries much else), and a recording longer than 95 minutes is transcribed in pieces of about 90 minutes, shorter when the audio is dense, to stay under 80 MB (`transcribeNow`): each cut at the quietest second within 5 minutes of the 90th (`planPieces`, `quietestMoment` in `src/dialogue.ts`: by the channel levels, or by AAC frame sizes when there are none), sent as an ADTS stream cut without decoding (`adtsChunks` in `src/mp4.ts`), and joined (`joinPieces`: unknown voices get numbers of their own in every piece, library voices keep their ids). A finished piece waits in R2 (`recordings/<rec id>/pieces/`) until all are done, so a retry does not pay for it twice. `src/store.ts`: D1,
   linking voices to people. `src/dialogue.ts`: pure logic (utterances, "which voice is me" from
-  the channel levels, the voice sample: one uninterrupted piece of up to 55 s from the cleanest monologue, with no pause over a second inside; when it is shorter than 10 s, the next best pieces are added until there are 10 s, but never a piece under 4 s; a voice without 4 s in one piece is `minor`: never registered and not listed on the Voices page, but it can be named by hand on the recording's page (it stays `minor`, with a person), the stored turns). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
+  the channel levels, the voice samples, `voiceSamples`: up to 8 per voice, best first, each one uninterrupted piece of up to 30 s of a monologue with no pause over a second inside, chosen for cleanliness rather than length (speech counts up to 15 s; the other channel heard under the voice, sound in the pauses and the pauses themselves count against a piece; "heard" is relative to the channels' own levels in this recording, `hearingOf`; words filed under a voice while the other channel alone sounds are not its words); the page plays `…/sample?n=` and registers the one heard last; when the best piece is shorter than 10 s, the next clean pieces are added until there are 10 s, but never a piece under 4 s; a voice without 4 s in one piece is `minor`: never registered and not listed on the Voices page, but it can be named by hand on the recording's page (it stays `minor`, with a person), the stored turns). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
   without decoding (Workers have no ffmpeg). Both unit-tested with `node --test` (`npm test`). Short samples
   are padded with silent AAC frames (mono/stereo) to pass the library's 10-second minimum.
 - Secrets (`ELEVENLABS_API_KEY`, `INGEST_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,

@@ -1,15 +1,17 @@
-import { Check, Copy, Pencil, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronUp, Copy, Pencil, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { CHANGED, api, audioUrl, sampleUrl, startTranscription } from '@/api';
-import type { Person, RecordingDetail, Speaker } from '@/api';
+import { api, audioUrl, sampleUrl, startTranscription } from '@/api';
+import type { Person, PersonRef, RecordingDetail, Speaker } from '@/api';
 import { ErrorNote, Muted, Notice, PageTitle, PlayButton, Section, Time } from '@/components/common';
 import { PersonPicker } from '@/components/PersonPicker';
+import { AddToElevenLabs, AddingNote, SamplePlayer, addLine, useNaming, voiceKey } from '@/components/voices';
+import type { Adding } from '@/components/voices';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { MATCH_HINTS, MATCH_LABELS, clockAt, duration, fileSize, money, shortError, whenAbsolute } from '@/lib/format';
+import { MATCH_HINTS, MATCH_LABELS, clockAt, duration, fileSize, money, plural, shortError, whenAbsolute } from '@/lib/format';
 import { useData } from '@/lib/useData';
 import { cn } from '@/lib/utils';
 
@@ -20,14 +22,22 @@ export function RecordingPage() {
     pollMs: 5_000,
     poll: (r) => r.status === 'transcribing',
   });
-  const { reload } = recording;
-  useEffect(() => {
-    window.addEventListener(CHANGED, reload);
-    return () => window.removeEventListener(CHANGED, reload);
-  }, [reload]);
   const people = useData(api.people);
   const [note, setNote] = useState<string | null>(null);
   const data = recording.data;
+  // The server's answer to a change has the voices as they are now: no need to load the recording again.
+  const { set } = recording;
+  const reloadPeople = people.reload;
+  const naming = useNaming((recordingId, speakers) => {
+    set((r) => (r.id === recordingId ? { ...r, speakers } : r));
+    reloadPeople();
+  }, (problem) => setNote(addLine(problem)));
+  // The dialogue with the voices' names as they are now.
+  const dialogue = useMemo(() => {
+    if (!data) return [];
+    const names = new Map(data.speakers.map((s) => [s.label, s.name]));
+    return data.dialogue.map((line) => ({ ...line, name: names.get(line.label) ?? line.name }));
+  }, [data]);
   const player = useRef<HTMLAudioElement>(null);
   const seek = (seconds: number) => {
     const audio = player.current;
@@ -68,26 +78,29 @@ export function RecordingPage() {
             }
           >
             <div className="flex items-center gap-2">
-              {data.transcript && <CopyButton text={data.transcript} />}
+              {dialogue.length > 0 && <CopyButton text={dialogue.map((line) => `${line.name}: ${line.text}`).join('\n')} />}
               <DeleteRecordingButton recording={data} />
             </div>
           </PageTitle>
           <ErrorNote error={data.error} />
-          <TranscriptionState recording={data} />
+          <TranscriptionState recording={data} onStarted={recording.reload} />
           <Notice text={note} onClose={() => setNote(null)} />
           {/* The whole call; the times in the transcript jump to their place. */}
           <audio ref={player} controls preload="metadata" src={audioUrl(data.id)} className="mb-7 h-10 w-full" aria-label="The whole recording" />
           <Voices
+            key={data.id}
             recording={data}
             people={people.data ?? []}
-            onNamed={(status) => {
-              setNote(status);
-              recording.reload();
-              people.reload();
+            naming={naming}
+            onChange={(speakers) => {
+              set((r) => ({ ...r, speakers }));
+              reloadPeople();
             }}
+            onReload={recording.reload}
+            onNote={setNote}
           />
           <Section title="Transcript">
-            <Dialogue recording={data} onSeek={seek} />
+            <Dialogue recording={data} lines={dialogue} onSeek={seek} />
           </Section>
         </>
       )}
@@ -168,12 +181,13 @@ function TitleEditor({ recording, onSaved }: { recording: RecordingDetail; onSav
 }
 
 /** Shown until the recording is transcribed: what is going on, or a button to start. */
-function TranscriptionState({ recording }: { recording: RecordingDetail }) {
+function TranscriptionState({ recording, onStarted }: { recording: RecordingDetail; onStarted: () => void }) {
   const [error, setError] = useState<string | null>(null);
   if (recording.status === 'transcribed') return null;
   const start = async () => {
     setError(null);
     setError(await startTranscription(recording.id));
+    onStarted();
   };
   if (recording.status === 'transcribing') {
     return (
@@ -195,165 +209,283 @@ function TranscriptionState({ recording }: { recording: RecordingDetail }) {
   );
 }
 
-function Voices({ recording, people, onNamed }: { recording: RecordingDetail; people: Person[]; onNamed: (status: string) => void }) {
+type Naming = ReturnType<typeof useNaming>;
+
+/**
+ * Who speaks in the recording. Only the voices that wait for a name are listed, each with a sample to
+ * hear and a field for the name; everyone else is one line, until "Show all voices" opens the whole
+ * table, where a name can be changed. A recording with every voice named has just that line.
+ */
+function Voices({
+  recording,
+  people,
+  naming,
+  onChange,
+  onReload,
+  onNote,
+}: {
+  recording: RecordingDetail;
+  people: Person[];
+  naming: Naming;
+  /** The recording's voices after a change. */
+  onChange: (speakers: Speaker[]) => void;
+  /** Loads the recording again, after a change that did not answer with its voices. */
+  onReload: () => void;
+  onNote: (text: string) => void;
+}) {
   const speakers = recording.speakers;
+  const [open, setOpen] = useState(false);
+  // Which sample of a voice was heard last: that one goes to ElevenLabs.
+  const [samples, setSamples] = useState<Record<string, number>>({});
+  // The voice with a profile whose name is being changed.
+  const [editing, setEditing] = useState<string | null>(null);
+  const table = useRef<HTMLDivElement>(null);
+  const unknown = speakers.filter((s) => s.match === 'unknown');
+
+  // After a voice is named or skipped, the next one's name field is ready to type in.
+  const waiting = unknown.length;
+  const waitingBefore = useRef(waiting);
+  useEffect(() => {
+    if (waiting > 0 && waiting < waitingBefore.current) table.current?.querySelector<HTMLInputElement>('[data-unknown] input')?.focus();
+    waitingBefore.current = waiting;
+  }, [waiting]);
+
   if (speakers.length === 0) return null;
-  const assign = async (s: Speaker, ref: Parameters<typeof api.assignVoice>[2]) =>
-    onNamed((await api.assignVoice(recording.id, s.label, ref)).status);
-  const skip = async (s: Speaker, on: boolean) => onNamed((await api.skipVoice(recording.id, s.label, on)).status);
+  const sample = (s: Speaker) => samples[s.label] ?? 0;
+  const name = (s: Speaker, ref: PersonRef) => naming.name(recording.id, s.label, ref, sample(s));
+  // A change that is one quick request; what goes wrong is said at the top of the page.
+  const change = async (request: Promise<{ speakers: Speaker[] }>) => {
+    try {
+      onChange((await request).speakers);
+    } catch (error) {
+      onNote(shortError(error instanceof Error ? error.message : String(error)));
+    }
+  };
+  const skipAll = async () => {
+    try {
+      await api.skipVoices(unknown.map((s) => ({ recordingId: recording.id, label: s.label })));
+      // The rows go at once; what the voices are called now comes with the recording.
+      onChange(speakers.map((s) => (s.match === 'unknown' ? { ...s, match: 'skipped' } : s)));
+      onReload();
+    } catch (error) {
+      onNote(shortError(error instanceof Error ? error.message : String(error)));
+    }
+  };
+
+  const rows = open ? speakers : unknown;
   return (
     <Section title="Voices">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead className="w-0 pr-0">
-              <span className="sr-only">Listen</span>
-            </TableHead>
-            <TableHead className="w-full">Voice</TableHead>
-            <TableHead>Matched</TableHead>
-            <TableHead className="hidden text-right sm:table-cell">Words</TableHead>
-            <TableHead className="hidden text-right sm:table-cell">Speech</TableHead>
-            <TableHead className="min-w-[17rem]">Who is it</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {speakers.map((s) => {
-            const mic = s.micShare === null ? '' : ` · ${Math.round(s.micShare * 100)}% of the speech on the microphone`;
-            return (
-              <TableRow key={s.label}>
-                <TableCell className="pr-0">
-                  {/* A voice of short remarks has no piece long enough to be a sample. */}
-                  {s.match !== 'minor' && <PlayButton src={sampleUrl(recording.id, s.label)} label={s.name} />}
-                </TableCell>
-                <TableCell className={cn('font-medium', (s.match === 'unknown' || s.match === 'skipped' || (s.match === 'minor' && s.personId === null)) && 'text-muted-foreground')} title={s.label}>
-                  {s.name}
-                  {s.isMe && s.named && (
-                    <Badge variant="outline" className="ml-2 font-normal">
-                      you
-                    </Badge>
-                  )}
-                </TableCell>
-                <TableCell className="text-muted-foreground" title={`${MATCH_HINTS[s.match] ?? s.match}${mic}`}>
-                  {MATCH_LABELS[s.match] ?? s.match}
-                </TableCell>
-                <TableCell className="hidden text-right tabular-nums sm:table-cell">{s.words}</TableCell>
-                <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(s.seconds)}</TableCell>
-                <TableCell>
-                  {s.match === 'skipped' && (
-                    <Button type="button" variant="ghost" size="sm" onClick={() => skip(s, false)}>
-                      Name it after all
-                    </Button>
-                  )}
-                  {s.match !== 'skipped' && s.voiceId === null && s.personId === null && (
-                    <div className="flex items-center gap-1">
-                      <PersonPicker
-                        key={s.name}
-                        people={people}
-                        action="Name"
-                        label={`Who is ${s.name}`}
-                        onSubmit={(ref) => assign(s, ref)}
-                      />
-                      {s.match === 'unknown' && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 shrink-0 px-2"
-                          title="Several people under one label, or nobody worth naming: stop offering this voice"
-                          onClick={() => skip(s, true)}
-                        >
-                          Skip
+      {rows.length > 0 && (
+        <div ref={table}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-0 pr-0">
+                  <span className="sr-only">Listen</span>
+                </TableHead>
+                <TableHead className="w-full">Voice</TableHead>
+                {open && <TableHead>Matched</TableHead>}
+                {open && <TableHead className="hidden text-right sm:table-cell">Words</TableHead>}
+                <TableHead className="hidden text-right sm:table-cell">Speech</TableHead>
+                <TableHead className="min-w-[17rem]">Who is it</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((s) => {
+                const mic = s.micShare === null ? '' : ` · ${Math.round(s.micShare * 100)}% of the speech on the microphone`;
+                const adding = voiceKey(recording.id, s.label) in naming.adding;
+                // A voice that can still go to ElevenLabs has samples to choose from.
+                const choosable = s.voiceId === null && s.match !== 'minor' && s.match !== 'skipped';
+                const faint = s.match === 'unknown' || s.match === 'skipped' || (s.match === 'minor' && s.personId === null);
+                return (
+                  <TableRow key={s.label} data-unknown={s.match === 'unknown' ? '' : undefined}>
+                    <TableCell className="pr-0">
+                      {choosable ? (
+                        <SamplePlayer
+                          recordingId={recording.id}
+                          label={s.label}
+                          name={s.name}
+                          sample={sample(s)}
+                          onSample={(n) => setSamples((all) => ({ ...all, [s.label]: n }))}
+                        />
+                      ) : (
+                        // A voice of short remarks has no piece long enough to be a sample.
+                        s.match !== 'minor' && <PlayButton src={sampleUrl(recording.id, s.label)} label={s.name} />
+                      )}
+                    </TableCell>
+                    <TableCell className={cn('font-medium', faint && 'text-muted-foreground')} title={s.label}>
+                      {s.name}
+                      {s.isMe && s.named && (
+                        <Badge variant="outline" className="ml-2 font-normal">
+                          you
+                        </Badge>
+                      )}
+                    </TableCell>
+                    {open && (
+                      <TableCell className="text-muted-foreground" title={`${MATCH_HINTS[s.match] ?? s.match}${mic}`}>
+                        {MATCH_LABELS[s.match] ?? s.match}
+                      </TableCell>
+                    )}
+                    {open && <TableCell className="hidden text-right tabular-nums sm:table-cell">{s.words}</TableCell>}
+                    <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(s.seconds)}</TableCell>
+                    <TableCell>
+                      {s.match === 'skipped' && (
+                        <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => change(api.skipVoice(recording.id, s.label, false))}>
+                          Name it after all
                         </Button>
                       )}
-                    </div>
-                  )}
-                  {s.voiceId === null && s.personId !== null && (
-                    <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5">
-                      <AddToElevenLabs
-                        tooShort={s.match === 'minor' || s.seconds < recording.minSpeechSeconds}
-                        onAdd={() => assign(s, { personId: s.personId! })}
-                      />
-                      {(s.match === 'manual' || s.match === 'minor') && (
-                        <>
+                      {s.match !== 'skipped' && s.voiceId === null && s.personId === null && (
+                        <div className="flex items-center gap-1">
+                          <PersonPicker key={s.name} people={people} action="Name" label={`Who is ${s.name}`} onSubmit={(ref) => name(s, ref)} />
+                          {s.match === 'unknown' && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 shrink-0 px-2"
+                              title="Several people under one label, or nobody worth naming: stop offering this voice"
+                              onClick={() => change(api.skipVoice(recording.id, s.label, true))}
+                            >
+                              Skip
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      {s.voiceId === null && s.personId !== null && (
+                        <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5">
+                          <AddToElevenLabs
+                            tooShort={s.match === 'minor' || s.seconds < recording.minSpeechSeconds}
+                            adding={adding}
+                            onAdd={() => void naming.register(recording.id, s.label, sample(s), s.name)}
+                          />
+                          {!adding && (s.match === 'manual' || s.match === 'minor') && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 shrink-0 px-2"
+                                title="Take the name off this voice"
+                                onClick={() => change(api.unnameVoice(recording.id, s.label))}
+                              >
+                                Remove name
+                              </Button>
+                              <PersonPicker
+                                key={s.name}
+                                people={people}
+                                initialName={s.name}
+                                action="Change"
+                                label={`Who is ${s.name}`}
+                                onSubmit={(ref) => name(s, ref)}
+                              />
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {s.voiceId !== null &&
+                        (editing === s.label ? (
+                          <div className="flex items-center gap-1">
+                            <PersonPicker
+                              people={people}
+                              initialName={s.name}
+                              action="Change"
+                              label={`Who is ${s.name}`}
+                              onSubmit={async (ref) => {
+                                await name(s, ref);
+                                setEditing(null);
+                              }}
+                            />
+                            <Button type="button" variant="ghost" size="sm" className="h-7 shrink-0 px-2" onClick={() => setEditing(null)}>
+                              Cancel
+                            </Button>
+                          </div>
+                        ) : (
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="h-7 shrink-0 px-2"
-                            title="Take the name off this voice"
-                            onClick={async () => onNamed((await api.unnameVoice(recording.id, s.label)).status)}
+                            className="h-7 px-2 text-muted-foreground"
+                            title="Not them? Say whose voice this is: it gets a profile of its own in ElevenLabs"
+                            onClick={() => setEditing(s.label)}
                           >
-                            Remove name
+                            Change
                           </Button>
-                          <PersonPicker
-                            key={s.name}
-                            people={people}
-                            initialName={s.name}
-                            action="Change"
-                            label={`Who is ${s.name}`}
-                            onSubmit={(ref) => assign(s, ref)}
-                          />
-                        </>
-                      )}
-                    </div>
-                  )}
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
+                        ))}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+      <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 text-sm', rows.length > 0 && 'mt-2')}>
+        {!open && <VoicesLine speakers={speakers} also={unknown.length > 0} />}
+        <AddingLine recordingId={recording.id} adding={naming.adding} speakers={open ? [] : speakers} />
+        <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-muted-foreground" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? <ChevronUp /> : <ChevronDown />}
+          {open ? 'Show less' : 'Show all voices'}
+        </Button>
+        {unknown.length > 1 && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="ml-auto h-7 px-2"
+            title="Leave all the voices that wait for a name unnamed: they are not offered again and not added to ElevenLabs"
+            onClick={skipAll}
+          >
+            Skip all {unknown.length}
+          </Button>
+        )}
+      </div>
     </Section>
   );
 }
 
-/** For a voice with a name here but no profile in the speaker library. */
-export function AddToElevenLabs({ tooShort, onAdd }: { tooShort: boolean; onAdd: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  if (tooShort) {
-    return (
-      <span className="text-muted-foreground" title="ElevenLabs needs a few seconds of this voice speaking alone">
-        Too short for ElevenLabs
-      </span>
-    );
-  }
+/** Everyone in the recording who needs no decision, in one line: "Anton, Maria · 2 voices of short remarks". */
+function VoicesLine({ speakers, also }: { speakers: Speaker[]; also: boolean }) {
+  const names = [...new Set(speakers.filter((s) => s.personId !== null && s.match !== 'skipped').map((s) => s.name))];
+  const short = speakers.filter((s) => s.match === 'minor' && s.personId === null).length;
+  const skipped = speakers.filter((s) => s.match === 'skipped').length;
+  const parts = [
+    names.join(', '),
+    short > 0 ? `${plural(short, 'voice')} of short remarks` : '',
+    skipped > 0 ? `${skipped} left unnamed` : '',
+  ].filter(Boolean);
+  if (parts.length === 0) return null;
   return (
-    <span className="flex flex-wrap items-center gap-1.5">
-      <Button
-        size="sm"
-        variant="outline"
-        className="h-7 px-2.5"
-        disabled={busy}
-        title="Add this voice to the ElevenLabs speaker library, so future calls recognize it"
-        onClick={async () => {
-          setBusy(true);
-          setError(null);
-          try {
-            await onAdd();
-          } catch (e) {
-            setError(e instanceof Error ? e.message : String(e));
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        {busy ? 'Adding…' : 'Add to ElevenLabs'}
-      </Button>
-      {error && <span className="text-xs whitespace-normal text-destructive">{error}</span>}
+    <span className="text-muted-foreground">
+      {also ? 'Also heard: ' : ''}
+      {parts.join(' · ')}
     </span>
   );
 }
 
-function Dialogue({ recording, onSeek }: { recording: RecordingDetail; onSeek: (seconds: number) => void }) {
-  if (recording.dialogue.length === 0) {
+/** The voices of this recording on their way to ElevenLabs that have no row on screen to say so. */
+function AddingLine({ recordingId, adding, speakers }: { recordingId: string; adding: Adding; speakers: Speaker[] }) {
+  const who = speakers.filter((s) => voiceKey(recordingId, s.label) in adding).map((s) => s.name);
+  return who.length > 0 ? <AddingNote who={[...new Set(who)].join(', ')} /> : null;
+}
+
+function Dialogue({
+  recording,
+  lines,
+  onSeek,
+}: {
+  recording: RecordingDetail;
+  /** The turns, with the voices' names as they are now. */
+  lines: RecordingDetail['dialogue'];
+  onSeek: (seconds: number) => void;
+}) {
+  if (lines.length === 0) {
     return <Muted>{recording.transcript === null ? 'Not transcribed yet.' : 'No speech recognized.'}</Muted>;
   }
   const unknown = new Set(recording.speakers.filter((s) => s.match === 'unknown' || s.match === 'skipped').map((s) => s.label));
   return (
     <Table bare className="leading-6">
       <TableBody>
-        {recording.dialogue.map((line, i) => (
+        {lines.map((line, i) => (
           <TableRow key={i} className="border-0 hover:bg-transparent">
             <TableCell className="h-auto w-0 py-1 pr-3 pl-0 align-top">
               <button

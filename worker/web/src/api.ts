@@ -86,12 +86,11 @@ export interface Fragment {
   title: string | null;
 }
 
+/** A speaker library profile known to the worker, with the person it belongs to. */
 export interface Profile {
   id: string;
-  libraryName: string | null;
-  inLibrary: boolean | null;
-  personId: string | null;
-  personName: string | null;
+  personId: string;
+  personName: string;
   recordings: number;
   sampleSeconds: number | null;
 }
@@ -99,8 +98,29 @@ export interface Profile {
 export interface VoicesOverview {
   fragments: Fragment[];
   profiles: Profile[];
-  libraryError: string | null;
   minSpeechSeconds: number;
+}
+
+/** What the ElevenLabs speaker library holds, profile id → name; `names` is null when it could not be read. */
+export interface Library {
+  names: Record<string, string> | null;
+  error: string | null;
+}
+
+/** What a change to a voice of a recording answers: what happened, and the recording's voices now. */
+export interface VoiceChange {
+  status: string;
+  speakers: Speaker[];
+}
+
+/** How registering a voice in ElevenLabs went: a new profile, one it already had, refused as someone else's, or too little speech. */
+export type RegisterOutcome = 'registered' | 'known' | 'conflict' | 'short';
+
+/** One of a voice's samples to choose from: where it starts in the recording and how long it is. */
+export interface VoiceSample {
+  start: number;
+  seconds: number;
+  pieces: number;
 }
 
 /** Who a voice or profile is: an existing person, or a new name. */
@@ -133,12 +153,17 @@ export const api = {
   recording: (id: string) => call<RecordingDetail>('GET', `/recordings/${encodeURIComponent(id)}`),
   people: () => call<Person[]>('GET', '/people'),
   voices: () => call<VoicesOverview>('GET', '/voices'),
-  assignVoice: (recordingId: string, label: string, ref: PersonRef) =>
-    call<{ status: string }>('PUT', `/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}`, ref),
-  unnameVoice: (recordingId: string, label: string) =>
-    call<{ status: string }>('DELETE', `/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}`),
-  skipVoice: (recordingId: string, label: string, skip: boolean) =>
-    call<{ status: string }>(skip ? 'POST' : 'DELETE', `/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}/skip`),
+  library: () => call<Library>('GET', '/library'),
+  attention: () => call<{ unknownVoices: number }>('GET', '/attention'),
+  /** Says who a voice is. Quick; `register` tells that the voice can now be added to ElevenLabs (`registerVoice`). */
+  nameVoice: (recordingId: string, label: string, ref: PersonRef) => call<VoiceChange & { register: boolean }>('PUT', speakerPath(recordingId, label), ref),
+  /** Adds a named voice to ElevenLabs from its sample number `sample`. Takes seconds. */
+  registerVoice: (recordingId: string, label: string, sample: number) =>
+    call<VoiceChange & { outcome: RegisterOutcome }>('POST', `${speakerPath(recordingId, label)}/register`, { sample }),
+  voiceSamples: (recordingId: string, label: string) => call<{ samples: VoiceSample[] }>('GET', `${speakerPath(recordingId, label)}/samples`),
+  unnameVoice: (recordingId: string, label: string) => call<VoiceChange>('DELETE', speakerPath(recordingId, label)),
+  skipVoice: (recordingId: string, label: string, skip: boolean) => call<VoiceChange>(skip ? 'POST' : 'DELETE', `${speakerPath(recordingId, label)}/skip`),
+  skipVoices: (voices: { recordingId: string; label: string }[]) => call<{ skipped: number }>('POST', '/voices/skip', { voices }),
   linkProfile: (voiceId: string, ref: PersonRef) => call('PUT', `/profiles/${encodeURIComponent(voiceId)}`, ref),
   deleteProfile: (voiceId: string) => call('DELETE', `/profiles/${encodeURIComponent(voiceId)}`),
   renamePerson: (id: string, name: string) => call('PATCH', `/people/${id}`, { name }),
@@ -153,8 +178,10 @@ export const audioUrl = (recordingId: string) => `/api/recordings/${encodeURICom
 
 export const profileSampleUrl = (voiceId: string) => `/api/profiles/${encodeURIComponent(voiceId)}/sample`;
 
-export const sampleUrl = (recordingId: string, label: string) =>
-  `/api/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}/sample`;
+const speakerPath = (recordingId: string, label: string) => `/recordings/${encodeURIComponent(recordingId)}/speakers/${encodeURIComponent(label)}`;
+
+/** A voice's sample: the best one, or number `n` of those to choose from. */
+export const sampleUrl = (recordingId: string, label: string, n = 0) => `/api${speakerPath(recordingId, label)}/sample${n > 0 ? `?n=${n}` : ''}`;
 
 export interface UploadDetails {
   /** When the call started: an ISO time with the offset of the zone it was typed in. */

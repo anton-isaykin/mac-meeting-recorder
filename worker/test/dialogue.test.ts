@@ -12,6 +12,7 @@ import {
   pickMe,
   sampleSeconds,
   sampleSpans,
+  voiceSamples,
   speakerStats,
   toStoredWords,
 } from '../src/dialogue.ts';
@@ -81,7 +82,7 @@ test('the kept words give back the same dialogue, sound events and timings', () 
     { label: 'speaker_0', start: 3.04, end: 4, text: 'Hi there.' },
     { label: 'voi_1xagMG9f3J', start: 4.26, end: 5, text: 'Hello' },
   ]);
-  assert.deepEqual(sampleSpans(back, 'speaker_0', 55), sampleSpans(words, 'speaker_0', 55));
+  assert.deepEqual(sampleSpans(back, 'speaker_0'), sampleSpans(words, 'speaker_0'));
   assert.deepEqual(fromStoredWords('not words'), []);
   assert.deepEqual(fromStoredWords([['speaker_0', '3', 4, 'Hi'], 5]), []);
 });
@@ -149,16 +150,16 @@ test('a voice sample is one piece from the middle of the longest monologue', () 
     ...speech('speaker_1', 14, 314), // five minutes without interruption
     ...speech('speaker_0', 314, 320),
   ];
-  const spans = sampleSpans(words, 'speaker_1', 55);
+  const spans = sampleSpans(words, 'speaker_1');
   assert.equal(spans.length, 1);
   const [[start, end]] = spans;
-  assert.ok(end - start <= 55 && end - start > 54, `${start}-${end}`);
+  assert.ok(end - start <= 30 && end - start > 29, `${start}-${end}`);
   assert.ok(Math.abs((start + end) / 2 - 164) < 2, `centered near the middle: ${start}-${end}`);
 });
 
 test('a voice sample keeps a guard second away from other voices', () => {
   const words = [...speech('speaker_0', 0, 5), ...speech('speaker_1', 5, 35), ...speech('speaker_0', 35, 40)];
-  const [[start, end]] = sampleSpans(words, 'speaker_1', 55);
+  const [[start, end]] = sampleSpans(words, 'speaker_1');
   assert.ok(start >= 5.85 && end <= 34.15, `${start}-${end}`);
 });
 
@@ -171,7 +172,7 @@ test('a voice sample avoids a monologue with the other channel heard over it', (
     ...speech('speaker_0', 140, 150),
   ];
   const remote: [number, number][] = [[0, 60], [100, 140]];
-  const spans = sampleSpans(words, 'speaker_1', 55, levels(150, [[0, 60], [60, 100], [140, 150]], remote));
+  const spans = sampleSpans(words, 'speaker_1', levels(150, [[0, 60], [60, 100], [140, 150]], remote));
   assert.equal(spans.length, 1);
   assert.ok(spans[0][0] > 100 && spans[0][1] < 140, `${spans[0]}`);
 });
@@ -179,24 +180,24 @@ test('a voice sample avoids a monologue with the other channel heard over it', (
 test('a voice that never talks long gets one of its short pieces, not several put together', () => {
   const words: SttWord[] = [];
   for (let t = 0; t < 200; t += 5) words.push(...speech('speaker_0', t, t + 2), ...speech('speaker_1', t + 2, t + 5));
-  const spans = sampleSpans(words, 'speaker_0', 55);
+  const spans = sampleSpans(words, 'speaker_0');
   assert.equal(spans.length, 1);
   const [[a, b]] = spans;
   assert.ok(Math.floor(a / 5) === Math.floor(b / 5) && b % 5 <= 2.0001, `${a}-${b} stays in the voice's own turn`);
-  assert.ok(sampleSeconds(words, 'speaker_0', 55) <= 2.0001);
+  assert.ok(sampleSeconds(words, 'speaker_0') <= 2.0001);
 });
 
 test('a long pause inside a monologue ends the piece: somebody unheard by the transcript may talk in it', () => {
   // 12 s of speech, 3 s of nothing, 20 s of speech: the sample is the longer part, without the pause.
   const words = [...speech('speaker_0', 0, 12), ...speech('speaker_0', 15, 35)];
-  const [[a, b]] = sampleSpans(words, 'speaker_0', 55);
+  const [[a, b]] = sampleSpans(words, 'speaker_0');
   assert.ok(a >= 14.8 && b <= 35.2 && b - a > 19, `${a}-${b}`);
 });
 
 test('a voice with only one short remark still has a sample', () => {
   const words = [...speech('speaker_0', 0, 10), w('Yes', 10, 10.5, 'speaker_1'), ...speech('speaker_0', 10.6, 20)];
-  assert.deepEqual(sampleSpans(words, 'speaker_1', 55), [[9.9, 10.6]]);
-  assert.deepEqual(sampleSpans(words, 'speaker_9', 55), []);
+  assert.deepEqual(sampleSpans(words, 'speaker_1'), [[9.9, 10.6]]);
+  assert.deepEqual(sampleSpans(words, 'speaker_9'), []);
 });
 
 test('a sound event interrupts a monologue', () => {
@@ -205,7 +206,7 @@ test('a sound event interrupts a monologue', () => {
     { text: '(music)', start: 30, end: 31, type: 'audio_event', speaker_id: null },
     ...speech('speaker_0', 31, 40),
   ];
-  const [[start, end]] = sampleSpans(words, 'speaker_0', 55);
+  const [[start, end]] = sampleSpans(words, 'speaker_0');
   assert.ok(start >= 0 && end <= 29.2, `${start}-${end}`);
 });
 
@@ -268,10 +269,89 @@ test('pieces of 4 s and more are joined, longest first, until there are 10 s; sh
     ...say('speaker_1', 38, 40),
     ...say('speaker_2', 50, 53),
   ];
-  const spans = sampleSpans(words, 'speaker_0', 55);
+  const spans = sampleSpans(words, 'speaker_0');
   assert.equal(spans.length, 2);
   assert.ok(spans[0][0] < 1 && spans[0][1] > 5 && spans[1][0] >= 20.5 && spans[1][1] <= 26.2, JSON.stringify(spans));
   // A voice whose longest piece is under 4 s stays one piece.
-  assert.equal(sampleSpans(words, 'speaker_1', 55).length, 1);
-  assert.equal(sampleSpans(words, 'speaker_2', 55).length, 1);
+  assert.equal(sampleSpans(words, 'speaker_1').length, 1);
+  assert.equal(sampleSpans(words, 'speaker_2').length, 1);
+});
+
+test('a clean shorter monologue beats a longer one with you heard under it', () => {
+  // A remote voice: 60 s during which you say "mm-hmm" every ten seconds, then 14 s in silence.
+  const words = [...speech('speaker_1', 0, 60), ...speech('speaker_0', 60, 70), ...speech('speaker_1', 70, 84), ...speech('speaker_0', 84, 90)];
+  const mine: [number, number][] = [[5, 5.4], [15, 15.4], [25, 25.4], [35, 35.4], [45, 45.4], [55, 55.4], [60, 70], [84, 90]];
+  const [[start, end]] = sampleSpans(words, 'speaker_1', levels(90, mine, [[0, 60], [70, 84]]));
+  assert.ok(start >= 70 && end <= 84, `${start}-${end}`);
+});
+
+test('a sample in a long monologue lies between your remarks, not across them', () => {
+  const words = [...speech('speaker_1', 0, 120), ...speech('speaker_0', 120, 130)];
+  const mine: [number, number][] = [[20, 21], [45, 46], [70, 71], [100, 101], [120, 130]];
+  const [[start, end]] = sampleSpans(words, 'speaker_1', levels(130, mine, [[0, 120]]));
+  assert.ok(end - start >= 19, `${start}-${end}`);
+  for (const [a, b] of mine) assert.ok(end <= a || start >= b, `${start}-${end} has you at ${a}`);
+});
+
+test('a noisy microphone or the echo of loudspeakers in it is not somebody talking', () => {
+  // The remote voice comes out of the loudspeakers: the microphone hears it 20 dB quieter, over a hum.
+  const n = 100 * 10;
+  const system = Array.from({ length: n }, (_, i) => (i < 600 ? -20 + (i % 7) : -90));
+  const noisy: Levels = { windowMs: 100, system, mic: system.map((db) => Math.max(db - 20, -45)) };
+  const words = speech('speaker_1', 0, 60);
+  const [[start, end]] = sampleSpans(words, 'speaker_1', noisy);
+  // Nothing is dirt here, so the sample is as long as a sample gets, from the middle.
+  assert.ok(end - start > 29 && Math.abs((start + end) / 2 - 30) < 2, `${start}-${end}`);
+});
+
+test('your words filed under a remote voice end its turn', () => {
+  // ElevenLabs gave speaker_1 (remote) the 4 s you spoke in the middle of its monologue.
+  const words = speech('speaker_1', 0, 44);
+  const lv = levels(44, [[20, 24]], [[0, 20], [24, 44]]);
+  const samples = voiceSamples(words, 'speaker_1', lv);
+  assert.ok(samples.length >= 2);
+  for (const [[start, end]] of samples) assert.ok(end <= 20.2 || start >= 23.8, `${start}-${end}`);
+});
+
+test('sound in the pauses of a monologue makes another one the sample', () => {
+  // Two monologues with a half-second pause after every sentence; in the first, somebody coughs in them.
+  const phrases = (from: number, to: number): SttWord[] => {
+    const out: SttWord[] = [];
+    for (let t = from; t < to; t += 3) out.push(...speech('speaker_1', t, t + 2.4));
+    return out;
+  };
+  const words = [...phrases(0, 30), ...speech('speaker_0', 31, 40), ...phrases(41, 71)];
+  const n = 72 * 10;
+  const system = Array.from({ length: n }, (_, i) => {
+    const t = i / 10;
+    const inPause = t % 3 >= 2.4 && t < 30;
+    return inPause ? -22 : t < 30 || (t >= 41 && (t - 41) % 3 < 2.4) ? -18 : -90;
+  });
+  const lv: Levels = { windowMs: 100, system, mic: system.map((_, i) => (i >= 310 && i < 400 ? -20 : -70)) };
+  const [[start, end]] = sampleSpans(words, 'speaker_1', lv);
+  assert.ok(start >= 40.8, `${start}-${end}`);
+  // Without levels there is nothing to tell them apart by.
+  assert.equal(sampleSpans(words, 'speaker_1').length, 1);
+});
+
+test('a voice has several samples to choose from, the best first, none overlapping', () => {
+  const words = [
+    ...speech('speaker_1', 0, 200),
+    ...speech('speaker_0', 200, 210),
+    ...speech('speaker_1', 210, 216),
+    ...speech('speaker_0', 216, 220),
+    ...speech('speaker_1', 220, 223),
+  ];
+  const samples = voiceSamples(words, 'speaker_1');
+  assert.ok(samples.length >= 4 && samples.length <= 8, `${samples.length}`);
+  assert.deepEqual(samples[0], sampleSpans(words, 'speaker_1'));
+  const spans = samples.map(([span]) => span);
+  for (const [a, b] of spans) assert.ok(b - a >= 4 && b - a <= 30, `${a}-${b}`);
+  for (let i = 0; i < spans.length; i++) {
+    for (let j = i + 1; j < spans.length; j++) assert.ok(spans[i][1] <= spans[j][0] || spans[j][1] <= spans[i][0], `${spans[i]} and ${spans[j]}`);
+  }
+  // The 6 s remark is a sample of its own, after the long ones; the 3 s one is not.
+  assert.ok(spans.some(([a, b]) => a >= 210 && b <= 216.2));
+  assert.ok(!spans.some(([a]) => a >= 219));
+  assert.ok(spans.findIndex(([a]) => a >= 210) >= 3);
 });
