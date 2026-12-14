@@ -349,10 +349,17 @@ export async function listRecordings(env: AppEnv) {
             (SELECT COUNT(*) FROM recording_speakers rs WHERE rs.recording_id = r.id AND rs.match != 'minor') AS voices,
             (SELECT COUNT(*) FROM recording_speakers rs WHERE rs.recording_id = r.id AND rs.match = 'unknown') AS unknownVoices,
             (SELECT GROUP_CONCAT(COALESCE(p.name, CASE WHEN p.is_me THEN 'Me' END), ', ')
-             FROM recording_speakers rs JOIN people p ON p.id = rs.person_id WHERE rs.recording_id = r.id) AS people
+             FROM recording_speakers rs JOIN people p ON p.id = rs.person_id WHERE rs.recording_id = r.id) AS people,
+            (SELECT GROUP_CONCAT(DISTINCT rs.person_id)
+             FROM recording_speakers rs WHERE rs.recording_id = r.id AND rs.person_id IS NOT NULL) AS personIds
      FROM recordings r ORDER BY r.started_at DESC`,
-  ).all<{ startedAt: string; offset: number }>();
-  return results.map(({ offset, ...r }) => ({ ...r, startedAt: localStart(r.startedAt, offset) }));
+  ).all<{ startedAt: string; offset: number; personIds: string | null }>();
+  // personIds: everyone heard in the call, for the list's filter by people.
+  return results.map(({ offset, personIds, ...r }) => ({
+    ...r,
+    startedAt: localStart(r.startedAt, offset),
+    personIds: personIds ? personIds.split(',') : [],
+  }));
 }
 
 /**

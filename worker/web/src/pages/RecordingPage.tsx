@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { MATCH_HINTS, MATCH_LABELS, duration, fileSize, money, shortError, whenAbsolute } from '@/lib/format';
+import { MATCH_HINTS, MATCH_LABELS, clockAt, duration, fileSize, money, shortError, whenAbsolute } from '@/lib/format';
 import { useData } from '@/lib/useData';
 import { cn } from '@/lib/utils';
 
@@ -360,9 +360,9 @@ function Dialogue({ recording, onSeek }: { recording: RecordingDetail; onSeek: (
                 type="button"
                 onClick={() => onSeek(line.start)}
                 className="rounded-sm text-xs text-muted-foreground tabular-nums outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                title="Play from here"
+                title={`Play from here (${duration(line.start)} into the call)`}
               >
-                {duration(line.start)}
+                {clockAt(recording.startedAt, line.start) ?? duration(line.start)}
               </button>
             </TableCell>
             <TableCell

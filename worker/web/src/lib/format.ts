@@ -31,6 +31,20 @@ export function when(iso: string | null | undefined, fallback = ''): string {
   return `${(sameYear ? thisYear : otherYear).format(date)} ${time}`;
 }
 
+/** The day ("2026-12-07") on the viewer's clock; empty when the time is unreadable. */
+export function localDay(iso: string | null | undefined): string {
+  const date = parseTime(iso);
+  return date ? dayKey.format(date) : '';
+}
+
+const clockTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+/** "12:05:30": the time on the viewer's clock `seconds` after `iso`; null when `iso` is unreadable. */
+export function clockAt(iso: string | null | undefined, seconds: number): string | null {
+  const date = parseTime(iso);
+  return date ? clockTime.format(new Date(date.getTime() + seconds * 1000)) : null;
+}
+
 /** "Mon 8 Dec 2026, 15:00" on the viewer's clock, for headings that must not go stale. */
 export function whenAbsolute(iso: string | null | undefined, fallback = ''): string {
   const date = parseTime(iso);

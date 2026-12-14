@@ -1,12 +1,14 @@
-import { Upload } from 'lucide-react';
-import { Link, useNavigate } from 'react-router';
+import { Upload, X } from 'lucide-react';
+import { useId, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { api } from '@/api';
-import type { RecordingSummary } from '@/api';
+import type { Person, RecordingSummary } from '@/api';
 import { ErrorNote, Muted, PageTitle, Time } from '@/components/common';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { duration, money, shortError } from '@/lib/format';
+import { duration, localDay, money, plural, shortError } from '@/lib/format';
 import { useData } from '@/lib/useData';
 
 const inProgress = (r: RecordingSummary) => r.status === 'uploaded' || r.status === 'transcribing';
@@ -14,9 +16,12 @@ const inProgress = (r: RecordingSummary) => r.status === 'uploaded' || r.status 
 export function RecordingsPage() {
   // A recording being transcribed changes by itself: check again every 10 s until it is done.
   const { data, error } = useData(api.recordings, [], { pollMs: 10_000, poll: (list) => list.some(inProgress) });
+  const people = useData(api.people);
   const navigate = useNavigate();
+  const [filter, setFilter] = useFilter();
   const costs = (data ?? []).map((r) => r.transcriptionCostUsd).filter((c) => c !== null);
   const spent = costs.length ? `${money(costs.reduce((a, b) => a + b, 0))} spent on transcription` : null;
+  const shown = data ? data.filter((r) => matches(r, filter)) : null;
   return (
     <>
       <PageTitle title="Recordings" subtitle={spent}>
@@ -31,6 +36,10 @@ export function RecordingsPage() {
       {!data && !error && <Muted>Loading…</Muted>}
       {data && data.length === 0 && <Muted>Nothing recorded yet. Calls appear here once the app uploads them.</Muted>}
       {data && data.length > 0 && (
+        <Filters filter={filter} onChange={setFilter} people={people.data ?? []} shown={shown?.length ?? 0} total={data.length} />
+      )}
+      {shown && data && data.length > 0 && shown.length === 0 && <Muted>No calls match these filters.</Muted>}
+      {shown && shown.length > 0 && (
         <Table>
           <TableHeader>
             <TableRow>
@@ -44,7 +53,7 @@ export function RecordingsPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {data.map((r) => {
+            {shown.map((r) => {
               const href = `/recordings/${r.id}`;
               return (
                 <TableRow
@@ -82,6 +91,157 @@ export function RecordingsPage() {
         </Table>
       )}
     </>
+  );
+}
+
+/** Calls from `from` to `to` (days on the viewer's clock, both included) where all of `people` were heard. */
+interface Filter {
+  from: string;
+  to: string;
+  people: string[];
+}
+
+const isFiltered = (f: Filter) => f.from !== '' || f.to !== '' || f.people.length > 0;
+
+function matches(r: RecordingSummary, f: Filter): boolean {
+  const day = localDay(r.startedAt);
+  if (f.from && (!day || day < f.from)) return false;
+  if (f.to && (!day || day > f.to)) return false;
+  return f.people.every((id) => r.personIds.includes(id));
+}
+
+/** The filter lives in the address (?from=2026-12-01&to=2026-12-14&people=per_…,per_…): back and reload keep it. */
+function useFilter(): [Filter, (f: Filter) => void] {
+  const [params, setParams] = useSearchParams();
+  const filter: Filter = {
+    from: params.get('from') ?? '',
+    to: params.get('to') ?? '',
+    people: (params.get('people') ?? '').split(',').filter(Boolean),
+  };
+  const set = (f: Filter) => {
+    const next = new URLSearchParams();
+    if (f.from) next.set('from', f.from);
+    if (f.to) next.set('to', f.to);
+    if (f.people.length) next.set('people', f.people.join(','));
+    setParams(next, { replace: true });
+  };
+  return [filter, set];
+}
+
+function Filters({
+  filter,
+  onChange,
+  people,
+  shown,
+  total,
+}: {
+  filter: Filter;
+  onChange: (f: Filter) => void;
+  people: Person[];
+  shown: number;
+  total: number;
+}) {
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+      <div className="flex items-center gap-1.5">
+        <label className="text-muted-foreground" htmlFor="filter-from">
+          From
+        </label>
+        <Input
+          id="filter-from"
+          type="date"
+          className="h-8 w-auto px-2"
+          value={filter.from}
+          max={filter.to || undefined}
+          onChange={(e) => onChange({ ...filter, from: e.target.value })}
+        />
+        <label className="text-muted-foreground" htmlFor="filter-to">
+          to
+        </label>
+        <Input
+          id="filter-to"
+          type="date"
+          className="h-8 w-auto px-2"
+          value={filter.to}
+          min={filter.from || undefined}
+          onChange={(e) => onChange({ ...filter, to: e.target.value })}
+        />
+      </div>
+      <PeopleFilter people={people} selected={filter.people} onChange={(ids) => onChange({ ...filter, people: ids })} />
+      {isFiltered(filter) && (
+        <span className="flex items-center gap-2 text-muted-foreground">
+          {shown} of {plural(total, 'call')}
+          <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => onChange({ from: '', to: '', people: [] })}>
+            Clear
+          </Button>
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** People who must all have been heard in the call: chips, and a field to add one more. */
+function PeopleFilter({ people, selected, onChange }: { people: Person[]; selected: string[]; onChange: (ids: string[]) => void }) {
+  const listId = useId();
+  const [typed, setTyped] = useState('');
+  const heard = people.filter((p) => p.recordings > 0 && p.displayName);
+  const offered = heard.filter((p) => !selected.includes(p.id));
+  const nameOf = (id: string) => people.find((p) => p.id === id)?.displayName ?? 'Unknown person';
+
+  const add = (person: Person) => {
+    onChange([...selected, person.id]);
+    setTyped('');
+  };
+  const exact = (text: string) => offered.find((p) => p.displayName.toLocaleLowerCase() === text.trim().toLocaleLowerCase());
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="text-muted-foreground">With</span>
+      {selected.map((id) => (
+        <Badge key={id} variant="secondary" className="h-7 gap-1 pr-1 text-sm font-normal">
+          {nameOf(id)}
+          <button
+            type="button"
+            className="rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label={`Remove ${nameOf(id)}`}
+            onClick={() => onChange(selected.filter((x) => x !== id))}
+          >
+            <X className="size-3.5" />
+          </button>
+        </Badge>
+      ))}
+      <Input
+        className="h-8 w-40 px-2"
+        placeholder={selected.length ? 'and…' : 'Anyone'}
+        aria-label="Show calls with this person"
+        list={listId}
+        value={typed}
+        onChange={(e) => {
+          // Picking a name from the list fills in the whole name: take it at once, unless it is
+          // also the start of another name ("Anna" and "Anna K"), which Enter then takes.
+          const person = exact(e.target.value);
+          const longer = person && offered.some((p) => p !== person && p.displayName.toLocaleLowerCase().startsWith(person.displayName.toLocaleLowerCase()));
+          if (person && !longer) add(person);
+          else setTyped(e.target.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            const text = typed.trim().toLocaleLowerCase();
+            const starts = offered.filter((p) => p.displayName.toLocaleLowerCase().startsWith(text));
+            const person = exact(typed) ?? (starts.length === 1 ? starts[0] : undefined);
+            if (text && person) add(person);
+          } else if (e.key === 'Backspace' && typed === '' && selected.length > 0) {
+            onChange(selected.slice(0, -1));
+          }
+        }}
+      />
+      <datalist id={listId}>
+        {offered.map((p) => (
+          <option key={p.id} value={p.displayName} />
+        ))}
+      </datalist>
+    </div>
   );
 }
 

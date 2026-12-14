@@ -29,6 +29,8 @@ export interface RecordingSummary {
   voices: number;
   unknownVoices: number;
   people: string | null;
+  /** Everyone heard in the call: the people's ids. */
+  personIds: string[];
 }
 
 export interface RecordingDetail {
