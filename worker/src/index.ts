@@ -12,12 +12,14 @@
 import { Hono } from 'hono';
 import { authenticate } from './auth.ts';
 import { deletePerson, deleteRecording } from './deletion.ts';
+import { requestFollowUp } from './followUp.ts';
 import { HttpError, personRef, readJson } from './http.ts';
 import { isId } from './ids.ts';
 import type { AppEnv } from './http.ts';
 import { answerConsent, oauthProvider, showConsent, withOAuthStore } from './oauth.ts';
 import type { OAuthEnv } from './oauth.ts';
 import { listPeople, mergePerson, renamePerson } from './people.ts';
+import { listPrompts, resetPrompt, savePrompt } from './prompts.ts';
 import {
   abortUpload,
   completeUpload,
@@ -65,6 +67,9 @@ PATCH  /api/recordings/:id                  {"title":"Weekly sync"}: rename the 
 DELETE /api/recordings/:id                  delete the recording, its files and who spoke in it
 GET    /api/recordings/:id/audio            the whole recording (answers Range requests)
 POST   /api/recordings/:id/transcribe       transcribe a recording that is not transcribed yet (?force=1: again)
+POST   /api/recordings/:id/follow-up        {"to":"speaker_1"} or {"to":"all"}: write the follow-up message for
+                                            one person of the call or for everyone, in the background. It is
+                                            in "followUps" of the recording when done; again: replaced
 GET    /api/recordings/:id/speakers/:label/sample
                                             the audio of one voice (audio/aac): its best sample, or with
                                             ?n=1, 2, ... the next best ones
@@ -92,6 +97,8 @@ GET    /api/profiles/:voiceId/sample        what a library profile sounds like (
 DELETE /api/profiles/:voiceId               delete a profile from the speaker library
 GET    /auth/logout                         sign out of the browser session
 
+GET    /api/prompts                         the prompts given to the language model, with their defaults
+PUT    /api/prompts/:id                     {"text":"..."}: change a prompt; DELETE goes back to the default
 POST   /mcp                                 the MCP server (Streamable HTTP, read-only tools: list_calls,
                                             list_people, get_transcript). Clients connect with OAuth:
                                             /.well-known/oauth-protected-resource, /oauth/register,
@@ -145,6 +152,7 @@ api.patch('/recordings/:id', async (c) => c.json(await renameRecording(c.env, re
 api.delete('/recordings/:id', async (c) => c.json(await deleteRecording(c.env, recordingId(c.req.param('id')))));
 api.get('/recordings/:id/audio', (c) => recordingAudio(c.env, recordingId(c.req.param('id')), c.req.raw));
 api.post('/recordings/:id/transcribe', async (c) => c.json(await transcribeRecording(c.env, recordingId(c.req.param('id')), new URL(c.req.url))));
+api.post('/recordings/:id/follow-up', async (c) => c.json(await requestFollowUp(c.env, recordingId(c.req.param('id')), await readJson(c.req.raw))));
 api.get('/recordings/:id/speakers/:label/sample', (c) =>
   voiceSample(c.env, recordingId(c.req.param('id')), c.req.param('label'), sampleIndex(c.req.query('n'))),
 );
@@ -190,6 +198,10 @@ api.put('/profiles/:voiceId', async (c) => c.json(await linkProfile(c.env, voice
 api.get('/profiles/:voiceId/sample', (c) => profileSample(c.env, voiceId(c.req.param('voiceId'))));
 api.delete('/profiles/:voiceId', async (c) => c.json(await deleteProfile(c.env, voiceId(c.req.param('voiceId')))));
 
+api.get('/prompts', async (c) => c.json(await listPrompts(c.env)));
+api.put('/prompts/:id', async (c) => c.json(await savePrompt(c.env, c.req.param('id'), await readJson(c.req.raw))));
+api.delete('/prompts/:id', async (c) => c.json(await resetPrompt(c.env, c.req.param('id'))));
+
 api.all('*', (c) => c.json({ error: `No route for ${c.req.method} ${c.req.path}. GET / lists the endpoints.` }, 404));
 app.route('/api', api);
 
@@ -207,7 +219,7 @@ export default {
     return provider.fetch(request, withOAuthStore(env), ctx);
   },
 } satisfies ExportedHandler<AppEnv>;
-export { TranscribeWorkflow } from './workflow.ts';
+export { FollowUpWorkflow, TranscribeWorkflow } from './workflow.ts';
 
 function wantsHtml(request: Request): boolean {
   return (request.headers.get('accept') ?? '').includes('text/html');

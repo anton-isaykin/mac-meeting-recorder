@@ -22,8 +22,11 @@
     }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "meeting-recorder" }],
-  // Transcribes a recording in the background (src/workflow.ts).
-  "workflows": [{ "name": "transcribe-recording", "binding": "TRANSCRIBE", "class_name": "TranscribeWorkflow" }],
+  // What runs in the background (src/workflow.ts): transcribing a recording, writing its follow-up.
+  "workflows": [
+    { "name": "transcribe-recording", "binding": "TRANSCRIBE", "class_name": "TranscribeWorkflow" },
+    { "name": "write-follow-up", "binding": "FOLLOW_UP", "class_name": "FollowUpWorkflow" }
+  ],
   // The browser interface (web/, built by `npm run build`). The worker runs first for every path,
   // so the pages are only served after the sign-in check; it fetches them through ASSETS.
   "assets": {

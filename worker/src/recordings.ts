@@ -2,6 +2,7 @@
 import { SAMPLE_MIN_SPEECH_SECONDS, brokenWord, formatTimestamp, joinPieces, parseLevels, planPieces, quietestMoment, PIECE_CUT_WINDOW_SECONDS, PIECE_SECONDS } from './dialogue.ts';
 import type { Levels, SttResponse } from './dialogue.ts';
 import { SttError, listLibrary, transcribe } from './elevenlabs.ts';
+import { parseFollowUps } from './followUp.ts';
 import { HttpError, SOURCE_ID_PATTERN, audioKey, levelsKey, piecesPrefix, str } from './http.ts';
 import { adtsChunks, adtsLength, framesBetween, readAacTrack } from './mp4.ts';
 import type { AacTrack } from './mp4.ts';
@@ -396,6 +397,8 @@ export async function recordingDetail(env: AppEnv, id: string) {
     transcript: words === null ? null : dialogue.text,
     dialogue: dialogue.turns,
     speakers,
+    /** By recipient: a voice's label, or "all". */
+    followUps: parseFollowUps(recording.follow_ups),
     minSpeechSeconds: SAMPLE_MIN_SPEECH_SECONDS,
   };
 }

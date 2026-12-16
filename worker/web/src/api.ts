@@ -50,7 +50,34 @@ export interface RecordingDetail {
   /** Turns of the dialogue; `start` is in seconds from the beginning of the recording. */
   dialogue: { label: string; name: string; text: string; start: number }[];
   speakers: Speaker[];
+  followUps: FollowUps;
   minSpeechSeconds: number;
+}
+
+/** The message to send after a call, as far as it is written. */
+export interface FollowUp {
+  status: 'writing' | 'ready' | 'failed';
+  requestedAt: string;
+  error?: string | null;
+  /** The message; the previous one while a new one is being written. */
+  text?: string;
+  /** What it says, with the words of the call that prove it; `proven`: the server found them in the transcript. */
+  points?: { text: string; quotes: { speaker: string; words: string }[]; proven: boolean }[];
+  writtenAt?: string;
+}
+
+/** By recipient: the label of a voice, or "all". */
+export type FollowUps = Record<string, FollowUp>;
+
+/** A prompt of the Prompts page. */
+export interface Prompt {
+  id: string;
+  name: string;
+  description: string;
+  text: string;
+  defaultText: string;
+  /** When it was changed; null: it is the default. */
+  updatedAt: string | null;
 }
 
 export interface Voice {
@@ -171,6 +198,11 @@ export const api = {
   deletePerson: (id: string) => call<{ profiles: number; recordings: number }>('DELETE', `/people/${id}`),
   rename: (id: string, title: string) => call<{ id: string; title: string | null }>('PATCH', `/recordings/${encodeURIComponent(id)}`, { title }),
   transcribe: (id: string) => call<{ id: string; status: string }>('POST', `/recordings/${encodeURIComponent(id)}/transcribe`),
+  /** Starts writing the follow-up for a voice's person, or for everyone ("all"), in the background. */
+  requestFollowUp: (id: string, to: string) => call<{ followUps: FollowUps }>('POST', `/recordings/${encodeURIComponent(id)}/follow-up`, { to }),
+  prompts: () => call<Prompt[]>('GET', '/prompts'),
+  savePrompt: (id: string, text: string) => call<Prompt>('PUT', `/prompts/${encodeURIComponent(id)}`, { text }),
+  resetPrompt: (id: string) => call<Prompt>('DELETE', `/prompts/${encodeURIComponent(id)}`),
   mergePerson: (id: string, into: string) => call('POST', `/people/${id}/merge`, { into }),
 };
 

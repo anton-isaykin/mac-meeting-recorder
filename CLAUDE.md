@@ -96,7 +96,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   is `web/` (its own package: React, react-router, Tailwind v4, shadcn/ui components in `web/src/components/ui`),
   built by Vite into `dist/web` (gitignored; `npm run build`, run by `dev` and `deploy`).
 - Bindings: D1 `DB` (database `meeting-recordings`, id in `wrangler.jsonc`: people, recordings, recording_speakers, voices = ElevenLabs speaker library profiles, oauth_kv = the MCP server's OAuth records; the schema is
-  `migrations/0001_schema.sql`, which starts from nothing, plus `0002_oauth.sql`; applied by `npm run dev`), R2 `FILES`
+  `migrations/0001_schema.sql`, which starts from nothing, plus `0002_oauth.sql` and `0003_follow_ups.sql`; applied by `npm run dev`), R2 `FILES`
   (`recordings/<rec id>/audio`, `recordings/<rec id>/levels.json`, `recordings/<rec id>/transcript.json`, `voices/<voice id>.aac`). Local state: `.wrangler/state/`.
 - The transcript has one copy, in R2, not in D1: `recordings/<rec id>/transcript.json`, every word as
   `[voice label, start, end, text]` (a sound event has label `null`), without names. It is never rewritten; reading
@@ -119,6 +119,14 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   (recordings), `per` (people), `voi` (voice profiles registered here; older or website-made profiles keep
   their ElevenLabs speaker ids). A recording keeps the app's own id (the call's start in UTC, `20261207T213452Z`) as `source_id`: uploads are
   matched by it. A browser upload has none; it gets its `rec_` id when the upload starts.
+- Follow-ups: `POST /api/recordings/:id/follow-up` (`{"to": label | "all"}`) starts the Workflow `FollowUpWorkflow` (binding
+  `FOLLOW_UP`), which has Claude (model constant in `src/followUp.ts`, `@anthropic-ai/sdk`) write the message to send after
+  the call. Kept in `recordings.follow_ups`: JSON by recipient (a voice's label or `all`), changed only with
+  `json_patch`, guarded by the run's `requestedAt`; `saveTranscript` empties it, as labels change. `src/followUpPrompt.ts`
+  (pure, unit-tested) holds what a prompt edit must not lose: the transcript between tags with a random id (prompt
+  injection), the answer's schema (points with quotes before the message), and the check that every quote was said by
+  the person it names. The editable prompts are `PROMPTS` in `src/prompts.ts` (the defaults); the D1 table `prompts`
+  holds only changed ones. All prompts are edited on the one page `/prompts`.
 - MCP server (`src/mcp.ts`): `/mcp`, read-only tools `list_calls` (filters: day or moment, person, app, title),
   `list_people`, `get_transcript` (plain `Name: words` turns, no timings). Stateless Streamable HTTP, JSON answers only;
   both protocol eras (`initialize` up to 2025-11-25, and 2026-07-28 with `server/discover`). Access (`src/oauth.ts`):
@@ -142,7 +150,7 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   the channel levels, the voice samples, `voiceSamples`: up to 8 per voice, best first, each one uninterrupted piece of up to 30 s of a monologue with no pause over a second inside, chosen for cleanliness rather than length (speech counts up to 15 s; the other channel heard under the voice, sound in the pauses and the pauses themselves count against a piece; "heard" is relative to the channels' own levels in this recording, `hearingOf`; words filed under a voice while the other channel alone sounds are not its words); the page plays `…/sample?n=` and registers the one heard last; when the best piece is shorter than 10 s, the next clean pieces are added until there are 10 s, but never a piece under 4 s; a voice without 4 s in one piece is `minor`: never registered and not listed on the Voices page, but it can be named by hand on the recording's page (it stays `minor`, with a person), the stored turns). `src/mp4.ts`: cuts AAC frames out of the `.m4a` into ADTS
   without decoding (Workers have no ffmpeg). Both unit-tested with `node --test` (`npm test`). Short samples
   are padded with silent AAC frames (mono/stereo) to pass the library's 10-second minimum.
-- Secrets (`ELEVENLABS_API_KEY`, `INGEST_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+- Secrets (`ELEVENLABS_API_KEY`, `ANTHROPIC_API_KEY`, `INGEST_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
   `ALLOWED_EMAILS`, `SESSION_SECRET`) live in `worker/.dev.vars` (gitignored) and as worker secrets
   (`npm run secrets`). Never commit them, print them or put them into `wrangler.jsonc`; the repository is public. `worker-configuration.d.ts` is generated (`npm run typecheck`) and gitignored.
 - ElevenLabs facts: `use_multi_channel` cannot be combined with `diarize`; `infer_speaker_names`

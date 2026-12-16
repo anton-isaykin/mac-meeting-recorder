@@ -62,6 +62,9 @@ them (the tooltip has the full date and zone).
   belongs to: reassign a profile (one made on the ElevenLabs website, say), or delete one. The
   header shows how many unknown voices wait.
 - **People**: everyone, with their ElevenLabs profile ids; rename, merge.
+- **Follow-up**, on a recording's page: writes the message to send after the call, for one person of it or for
+  everyone (see Follow-ups below).
+- **Prompts** (`/prompts`): the prompts the language model gets, all on one page; change one or go back to its default.
 - **MCP** (`/connect`): the MCP server's address and how to connect Claude, Claude Code and ChatGPT
   to it (see MCP server below).
 
@@ -82,6 +85,9 @@ The favicon and the header show the app's menu bar cassette (`public/favicon.svg
 | `PUT /api/uploads/:id/parts/:n?uploadId=…` | part `n` of the file (`partBytes` long, the last one shorter): a request may carry at most 100 MB, so the file goes into an R2 multipart upload |
 | `POST /api/uploads/:id/complete` | `{"uploadId", "parts": [{"partNumber", "etag"}], "startedAt", "durationSeconds", "app", "title", "sourceId", "levels"}`: joins the parts and creates the recording, not transcribed yet. `startedAt` is when the call started, ISO 8601 with its zone; `levels` (`{"windowMs":100,"mic":[…],"system":[…]}`, optional) is the loudness of both channels, measured by the app |
 | `DELETE /api/uploads/:id?uploadId=…` | gives up an upload |
+| `POST /api/recordings/:id/follow-up` | `{"to": "<voice label>"}` or `{"to": "all"}`: starts writing the follow-up for that person or for everyone, in place of the earlier one. Answers `{followUps}` at once; `GET /api/recordings/:id` has the result in `followUps` |
+| `GET /api/prompts` | the prompts with their defaults |
+| `PUT`, `DELETE /api/prompts/:id` | `{"text": "..."}`: changes a prompt; `DELETE` goes back to the default |
 | `GET /api/recordings/:id/speakers/:label/samples` | the samples a voice has to choose from, best first: `{"samples": [{"start", "seconds", "pieces"}]}` |
 | `GET /api/recordings/:id/speakers/:label/sample?n=0` | the audio of sample `n` of a voice: where it speaks alone (`audio/aac`) |
 | `PUT /api/recordings/:id/speakers/:label` | `{"personId": "per_…"}` or `{"name": "Maria Ivanova"}`: who a voice of this recording is. Only the database is touched, so it answers at once: `{"status", "speakers", "register"}`; `register` says that the voice has no library profile yet and can get one |
@@ -270,6 +276,25 @@ profile or add a sample to one: renaming a person here does not rename the profi
 and a new sample becomes a new profile. A profile can also be created from a speaker of a
 transcription made on the ElevenLabs website, but not from one made through the API.
 
+## Follow-ups
+
+"Generate follow-up" on a recording's page has Claude (`claude-sonnet-5-5`, `src/followUp.ts`) write the message to
+send after the call: what was agreed, who does it, by when. In a call with several people it is written for the one
+chosen, with only what concerns them, or for everyone. It runs in the background (`FollowUpWorkflow`), takes about half a
+minute and costs $0.03 for a short call, $0.08 for one of 35 minutes. The result is kept in `recordings.follow_ups` (JSON, one entry per recipient); asking
+again replaces that recipient's, and a new transcription of the call clears them all, since its voices get new labels.
+
+- **The prompt** is edited on the Prompts page. Its default is in `src/prompts.ts`; the table `prompts` holds only a
+  changed one. A new prompt is one more entry in `PROMPTS` there.
+- **Prompt injection.** Titles, names and the transcript stand between tags with a random id made for every request, and
+  the model is told that nothing between them is an instruction. This is added by the code (`src/followUpPrompt.ts`), not
+  by the editable prompt, so an edit cannot lose it.
+- **Proof.** The model first lists every point with the exact words that prove it, then writes the message from the
+  proven ones. The worker checks that each quote is in the transcript, said by the person it names; if not, the model gets
+  one chance to correct itself, and what is still unproven is marked on the page. The proof is shown under the message and
+  is not part of it.
+- The request allows a server-side fallback to another Claude model, should a safety filter refuse the call's topic.
+
 ## Settings
 
 `vars` in `wrangler.jsonc`:
@@ -295,6 +320,7 @@ the same names (`npm run secrets` uploads `.dev.vars`):
 | Secret | Meaning |
 |---|---|
 | `ELEVENLABS_API_KEY` | needs the speech-to-text permission |
+| `ANTHROPIC_API_KEY` | the Claude API, for follow-ups; without it everything else works |
 | `INGEST_TOKEN` | the app's bearer token; the same value as `transcriptionToken` in the app's `config.json` |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | the Google OAuth client |
 | `ALLOWED_EMAILS` | comma-separated emails that may sign in |
@@ -316,7 +342,7 @@ npm run secrets     # uploads every secret from .dev.vars
 ```
 
 The schema is `migrations/0001_schema.sql`, which starts from nothing, plus `0002_oauth.sql` (the
-MCP server's OAuth records). Deploying 0001
+MCP server's OAuth records) and `0003_follow_ups.sql` (follow-ups and changed prompts). Deploying 0001
 it over a database of an earlier version drops what was there; the files that version kept in R2
 (`audio/`, `levels/`, `transcripts/`, `samples/`) are no longer used and can be deleted from the
 bucket. Profiles in the ElevenLabs speaker library stay, and show up on the Voices page to be

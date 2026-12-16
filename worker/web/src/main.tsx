@@ -5,6 +5,7 @@ import { Layout } from '@/components/Layout';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConnectPage } from '@/pages/ConnectPage';
 import { PeoplePage } from '@/pages/PeoplePage';
+import { PromptsPage } from '@/pages/PromptsPage';
 import { RecordingPage } from '@/pages/RecordingPage';
 import { RecordingsPage } from '@/pages/RecordingsPage';
 import { UploadPage } from '@/pages/UploadPage';
@@ -28,6 +29,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="upload" element={<UploadPage />} />
           <Route path="voices" element={<VoicesPage />} />
           <Route path="people" element={<PeoplePage />} />
+          <Route path="prompts" element={<PromptsPage />} />
           {/* Not /mcp: that is the MCP server itself. */}
           <Route path="connect" element={<ConnectPage />} />
         </Route>

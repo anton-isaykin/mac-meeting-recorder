@@ -13,6 +13,7 @@ export function Layout() {
     { to: '/', label: 'Recordings', end: true },
     { to: '/voices', label: 'Voices', count: unknown },
     { to: '/people', label: 'People' },
+    { to: '/prompts', label: 'Prompts' },
     { to: '/connect', label: 'MCP' },
   ];
   return (
@@ -23,7 +24,8 @@ export function Layout() {
             <Cassette className="h-[15px] w-auto" />
             <span className="hidden sm:inline">Meeting Recorder</span>
           </Link>
-          <nav aria-label="Pages" className="flex gap-1">
+          {/* On a phone the pages do not all fit: they scroll sideways. */}
+          <nav aria-label="Pages" className="-my-1 flex min-w-0 gap-1 overflow-x-auto py-1 [scrollbar-width:none]">
             {links.map((link) => (
               <NavLink
                 key={link.to}
@@ -49,7 +51,7 @@ export function Layout() {
               </NavLink>
             ))}
           </nav>
-          <a href="/auth/logout" className={cn('ml-auto px-1 text-sm text-muted-foreground hover:text-foreground', focus)}>
+          <a href="/auth/logout" className={cn('ml-auto shrink-0 px-1 text-sm text-muted-foreground hover:text-foreground', focus)}>
             Sign out
           </a>
         </div>

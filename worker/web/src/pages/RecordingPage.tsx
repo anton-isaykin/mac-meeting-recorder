@@ -1,9 +1,11 @@
-import { Check, ChevronDown, ChevronUp, Copy, Pencil, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api, audioUrl, sampleUrl, startTranscription } from '@/api';
 import type { Person, PersonRef, RecordingDetail, Speaker } from '@/api';
 import { ErrorNote, Muted, Notice, PageTitle, PlayButton, Section, Time } from '@/components/common';
+import { CopyButton } from '@/components/CopyButton';
+import { FollowUp } from '@/components/FollowUp';
 import { PersonPicker } from '@/components/PersonPicker';
 import { AddToElevenLabs, AddingNote, SamplePlayer, addLine, useNaming, voiceKey } from '@/components/voices';
 import type { Adding } from '@/components/voices';
@@ -17,10 +19,10 @@ import { cn } from '@/lib/utils';
 
 export function RecordingPage() {
   const { id = '' } = useParams();
-  // A recording being transcribed changes by itself: check again every 5 s until it is done.
+  // A recording being transcribed, or its follow-up being written, changes by itself: check again every 5 s until it is done.
   const recording = useData(() => api.recording(id), [id], {
     pollMs: 5_000,
-    poll: (r) => r.status === 'transcribing',
+    poll: (r) => r.status === 'transcribing' || Object.values(r.followUps).some((f) => f.status === 'writing'),
   });
   const people = useData(api.people);
   const [note, setNote] = useState<string | null>(null);
@@ -78,7 +80,7 @@ export function RecordingPage() {
             }
           >
             <div className="flex items-center gap-2">
-              {dialogue.length > 0 && <CopyButton text={dialogue.map((line) => `${line.name}: ${line.text}`).join('\n')} />}
+              {dialogue.length > 0 && <CopyButton text={dialogue.map((line) => `${line.name}: ${line.text}`).join('\n')} label="Copy transcript" />}
               <DeleteRecordingButton recording={data} />
             </div>
           </PageTitle>
@@ -99,6 +101,9 @@ export function RecordingPage() {
             onReload={recording.reload}
             onNote={setNote}
           />
+          {data.status === 'transcribed' && dialogue.length > 0 && (
+            <FollowUp key={`follow-up ${data.id}`} recording={data} onChange={(followUps) => set((r) => ({ ...r, followUps }))} />
+          )}
           <Section title="Transcript">
             <Dialogue recording={data} lines={dialogue} onSeek={seek} />
           </Section>
@@ -547,29 +552,5 @@ function DeleteRecordingButton({ recording }: { recording: RecordingDetail }) {
       </Button>
       {error && <span className="text-sm text-destructive">{shortError(error)}</span>}
     </>
-  );
-}
-
-function CopyButton({ text }: { text: string }) {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  useEffect(() => {
-    if (state === 'idle') return;
-    const timer = setTimeout(() => setState('idle'), 1500);
-    return () => clearTimeout(timer);
-  }, [state]);
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      onClick={() => {
-        navigator.clipboard.writeText(text).then(
-          () => setState('copied'),
-          () => setState('failed'),
-        );
-      }}
-    >
-      {state === 'copied' ? <Check /> : <Copy />}
-      {state === 'copied' ? 'Copied' : state === 'failed' ? 'Could not copy' : 'Copy transcript'}
-    </Button>
   );
 }

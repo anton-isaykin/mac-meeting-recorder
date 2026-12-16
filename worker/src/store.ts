@@ -29,6 +29,8 @@ export interface RecordingRow {
   language: string | null;
   /** What transcribing it cost so far, in US dollars; null when unknown. */
   transcription_cost_usd: number | null;
+  /** The follow-up messages: JSON, by recipient (see followUp.ts). */
+  follow_ups: string | null;
   updated_at: string;
 }
 
@@ -169,7 +171,7 @@ export async function saveTranscript(
   statements.push(
     db
       .prepare(
-        `UPDATE recordings SET status = 'transcribed', error = NULL, language = ?,
+        `UPDATE recordings SET status = 'transcribed', error = NULL, language = ?, follow_ups = NULL,
          duration_seconds = COALESCE(duration_seconds, ?), updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?`,
       )
       .bind(stt.language_code ?? null, stt.audio_duration_secs ?? null, recordingId),
