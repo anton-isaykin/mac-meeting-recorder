@@ -12,6 +12,8 @@ import { duration, localDay, money, plural, shortError } from '@/lib/format';
 import { useData } from '@/lib/useData';
 
 const inProgress = (r: RecordingSummary) => r.status === 'uploaded' || r.status === 'transcribing';
+/** Not transcribed (yet): a row that has a status to show instead of its cost and people. */
+const busy = (r: RecordingSummary) => inProgress(r) || r.status === 'failed';
 
 export function RecordingsPage() {
   // A recording being transcribed changes by itself: check again every 10 s until it is done.
@@ -49,7 +51,6 @@ export function RecordingsPage() {
               <TableHead className="hidden text-right sm:table-cell">Length</TableHead>
               <TableHead className="hidden text-right lg:table-cell">Cost</TableHead>
               <TableHead className="hidden md:table-cell">People</TableHead>
-              <TableHead>Status</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -72,18 +73,38 @@ export function RecordingsPage() {
                   </TableCell>
                   <TableCell className="max-w-0 min-w-40 truncate" title={r.title ?? undefined}>
                     {r.title ?? <span className="text-muted-foreground">Untitled</span>}
+                    {/* Narrow screens have no Cost and People columns: what is going on goes under the name. */}
+                    {(busy(r) || r.unknownVoices > 0) && (
+                      <div className="mt-1 md:hidden">
+                        {busy(r) ? <Status recording={r} /> : <VoicesToName count={r.unknownVoices} />}
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell className="hidden sm:table-cell">{r.app}</TableCell>
                   <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(r.durationSeconds)}</TableCell>
-                  <TableCell className="hidden text-right tabular-nums text-muted-foreground lg:table-cell" title="What transcribing it cost">
-                    {money(r.transcriptionCostUsd)}
-                  </TableCell>
-                  <TableCell className="hidden max-w-56 truncate text-muted-foreground md:table-cell" title={r.error ?? r.people ?? undefined}>
-                    {r.status === 'failed' && r.error ? shortError(r.error) : r.people}
-                  </TableCell>
-                  <TableCell>
-                    <Status recording={r} />
-                  </TableCell>
+                  {busy(r) ? (
+                    // No cost and no people yet: their place says what is going on.
+                    <>
+                      <TableCell colSpan={2} className="hidden max-w-56 lg:table-cell">
+                        <Status recording={r} />
+                      </TableCell>
+                      <TableCell className="hidden max-w-56 md:table-cell lg:hidden">
+                        <Status recording={r} />
+                      </TableCell>
+                    </>
+                  ) : (
+                    <>
+                      <TableCell className="hidden text-right tabular-nums text-muted-foreground lg:table-cell" title="What transcribing it cost">
+                        {money(r.transcriptionCostUsd)}
+                      </TableCell>
+                      <TableCell className="hidden max-w-56 text-muted-foreground md:table-cell" title={r.people ?? undefined}>
+                        <div className="flex items-center gap-2">
+                          <span className="truncate">{r.people}</span>
+                          {r.unknownVoices > 0 && <VoicesToName count={r.unknownVoices} />}
+                        </div>
+                      </TableCell>
+                    </>
+                  )}
                 </TableRow>
               );
             })}
@@ -245,28 +266,30 @@ function PeopleFilter({ people, selected, onChange }: { people: Person[]; select
   );
 }
 
+/** Why a recording has no transcript: queued, being transcribed, or failed and why. */
 function Status({ recording: r }: { recording: RecordingSummary }) {
   if (r.status === 'failed') {
     return (
-      <Badge variant="outline" className="border-destructive/40 text-destructive" title={r.error ?? undefined}>
-        Failed
-      </Badge>
-    );
-  }
-  if (inProgress(r)) {
-    return (
-      <span className="flex items-center gap-1.5 text-muted-foreground">
-        <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />
-        {r.status === 'uploaded' ? 'Queued' : 'Transcribing'}
+      <span className="flex min-w-0 items-center gap-2" title={r.error ?? undefined}>
+        <Badge variant="outline" className="shrink-0 border-destructive/40 text-destructive">
+          Failed
+        </Badge>
+        {r.error && <span className="truncate text-muted-foreground">{shortError(r.error)}</span>}
       </span>
     );
   }
-  if (r.unknownVoices > 0) {
-    return (
-      <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
-        {r.unknownVoices} <span className="hidden sm:inline">{r.unknownVoices === 1 ? 'voice' : 'voices'}</span> to name
-      </Badge>
-    );
-  }
-  return null;
+  return (
+    <span className="flex items-center gap-1.5 text-muted-foreground">
+      <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />
+      {r.status === 'uploaded' ? 'Queued' : 'Transcribing'}
+    </span>
+  );
+}
+
+function VoicesToName({ count }: { count: number }) {
+  return (
+    <Badge variant="outline" className="shrink-0 border-amber-500/50 text-amber-700 dark:text-amber-400">
+      {count} {count === 1 ? 'voice' : 'voices'} to name
+    </Badge>
+  );
 }
