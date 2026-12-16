@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  brokenWord,
   buildUtterances,
   formatDialogue,
   formatTimestamp,
@@ -354,4 +355,16 @@ test('a voice has several samples to choose from, the best first, none overlappi
   assert.ok(spans.some(([a, b]) => a >= 210 && b <= 216.2));
   assert.ok(!spans.some(([a]) => a >= 219));
   assert.ok(spans.findIndex(([a]) => a >= 210) >= 3);
+});
+
+test('a transcript whose words lost their timings is broken', () => {
+  const words: SttWord[] = [
+    { type: 'word', text: 'Всем', start: 53.9, end: 53.9, speaker_id: 'speaker_5' },
+    { type: 'spacing', text: ' ', start: 53.9, end: 53.9, speaker_id: 'speaker_5' },
+    { type: 'audio_event', text: '[звук уведомления]', start: 20.4, end: 42.4 },
+    { type: 'word', text: '[звукРебята сделали программу…', start: 370.28, end: 984.87, speaker_id: 'speaker_5' },
+  ];
+  assert.equal(brokenWord({ words })?.start, 370.28);
+  // A long sound event and a drawn-out word are not.
+  assert.equal(brokenWord({ words: [...words.slice(0, 3), { type: 'word', text: 'ну-у-у', start: 1, end: 4, speaker_id: 'speaker_0' }] }), null);
 });

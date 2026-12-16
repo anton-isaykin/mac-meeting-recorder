@@ -1,5 +1,5 @@
 // Recordings: the upload (the same for the app and the browser), the transcription, and reading them back.
-import { SAMPLE_MIN_SPEECH_SECONDS, formatTimestamp, joinPieces, parseLevels, planPieces, quietestMoment, PIECE_CUT_WINDOW_SECONDS, PIECE_SECONDS } from './dialogue.ts';
+import { SAMPLE_MIN_SPEECH_SECONDS, brokenWord, formatTimestamp, joinPieces, parseLevels, planPieces, quietestMoment, PIECE_CUT_WINDOW_SECONDS, PIECE_SECONDS } from './dialogue.ts';
 import type { Levels, SttResponse } from './dialogue.ts';
 import { SttError, listLibrary, transcribe } from './elevenlabs.ts';
 import { HttpError, SOURCE_ID_PATTERN, audioKey, levelsKey, piecesPrefix, str } from './http.ts';
@@ -243,6 +243,14 @@ export async function transcribeRecording(env: AppEnv, id: string, url: URL): Pr
  * One attempt to transcribe a recording, run by `TranscribeWorkflow`. Throws when it fails; an
  * `SttError` that is `permanent` will fail again the same way.
  */
+/** A broken answer (see `brokenWord`) is not kept: the attempt fails and the next one asks again. */
+function rejectBroken(stt: SttResponse): void {
+  const word = brokenWord(stt);
+  if (!word) return;
+  const at = `${formatTimestamp(word.start ?? 0)}-${formatTimestamp(word.end ?? 0)}`;
+  throw new SttError(`ElevenLabs returned a broken transcript: one word lasts ${at}`, false);
+}
+
 export async function transcribeNow(env: AppEnv, id: string): Promise<void> {
   const key = audioKey(id);
   const head = await env.FILES.head(key);
@@ -280,6 +288,7 @@ export async function transcribeNow(env: AppEnv, id: string): Promise<void> {
     const answer = await transcribe(env, audio, `${id}.${audioExtension(type)}`, type);
     // Kept before anything else can fail: the money is spent either way.
     if (answer.costUsd !== null) await addTranscriptionCost(env, id, answer.costUsd);
+    rejectBroken(answer.stt);
     stt = answer.stt;
   } else {
     const cuts = pieces.length > 1 ? ` in ${pieces.length} pieces, cut at ${pieces.slice(1).map(([at]) => formatTimestamp(at)).join(', ')}` : '';
@@ -301,6 +310,7 @@ export async function transcribeNow(env: AppEnv, id: string): Promise<void> {
         });
         const answer = await transcribe(env, { size: adtsLength(track, first, end), body }, `${id}-${done.length + 1}.aac`, 'audio/aac');
         if (answer.costUsd !== null) await addTranscriptionCost(env, id, answer.costUsd);
+        rejectBroken(answer.stt);
         piece = answer.stt;
         await env.FILES.put(pieceKey, JSON.stringify(piece));
         console.log(`Transcribed ${id}, piece ${done.length + 1} of ${pieces.length} (${formatTimestamp(from)}-${formatTimestamp(to)})`);

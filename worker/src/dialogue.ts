@@ -587,6 +587,24 @@ export function planPieces(
   return pieces;
 }
 
+/** No spoken word lasts this long; ElevenLabs gives one only when its answer went wrong. */
+const BROKEN_WORD_SECONDS = 20;
+
+/**
+ * A word that shows the transcript is broken, or null. ElevenLabs sometimes loses its word timings
+ * partway through: the rest of the call comes back as one "word" minutes long, under one voice, with
+ * everything said in it (seen after an unclosed sound tag, "[звук" followed by ten minutes of speech).
+ * Such a transcript has no voices to tell apart and no pieces to cut samples from; asking again
+ * gives a proper one.
+ */
+export function brokenWord(stt: SttResponse): SttWord | null {
+  for (const word of stt.words) {
+    if (word.type !== 'word' || word.start == null || word.end == null) continue;
+    if (word.end - word.start > BROKEN_WORD_SECONDS) return word;
+  }
+  return null;
+}
+
 /**
  * One transcript out of the transcripts of a recording's pieces, each starting at `start` seconds.
  * ElevenLabs numbers the voices it does not know anew in every piece, so `speaker_0` of one piece
