@@ -14,12 +14,12 @@ import type { SpeakerView } from './store.ts';
 import { localStart } from './time.ts';
 
 /**
- * Compared in December 2026 on an invented 35-minute call with changed, cancelled, passed-on and quickly
- * made promises. With the default prompt it lost nothing and invented nothing in 6 runs of 6, like
- * Opus 5.5 at twice the price and GPT-6.2 Sol, which takes longer. The cheaper Haiku 5.5 lost a point
- * and GPT-6.1 Terra made agreements out of small talk.
+ * Compared in December 2026 on real calls of up to an hour with up to eight people, against a list of their
+ * agreements made by hand. None put a point on the wrong person. Opus 5.5 at medium effort and Sonnet 5.5
+ * at high found nearly all of them, Opus more of the small ones and faster, for half as much again. Sonnet
+ * at low and medium lost a quarter; Haiku 5.5 took jokes for promises and made up dates.
  */
-const MODEL = 'claude-sonnet-5-5';
+const MODEL = 'claude-opus-5-5';
 const EFFORT = 'medium';
 /** Thinking and the proofs count too: several times the length of the message. */
 const MAX_TOKENS = 64_000;
@@ -124,10 +124,9 @@ function recipientOf(to: string, speakers: SpeakerView[]): string | null {
  */
 async function draft(env: AppEnv, prompt: string, call: FollowUpCall): Promise<{ message: string; points: Point[] }> {
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-  const { system, user } = followUpRequest(prompt, call);
-  const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: user }];
+  const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: 'user', content: followUpRequest(prompt, call) }];
   for (let attempt = 1; ; attempt++) {
-    const answer = await ask(client, system, messages);
+    const answer = await ask(client, messages);
     const points = checkedPoints(answer.draft, call.turns);
     const unproven = points.filter((p) => !p.proven);
     if (unproven.length === 0 || attempt === 2) return { message: answer.draft.message.trim(), points };
@@ -136,14 +135,13 @@ async function draft(env: AppEnv, prompt: string, call: FollowUpCall): Promise<{
   }
 }
 
-async function ask(client: Anthropic, system: string, messages: Anthropic.Beta.BetaMessageParam[]): Promise<{ draft: Draft; content: Anthropic.Beta.BetaContentBlock[] }> {
+async function ask(client: Anthropic, messages: Anthropic.Beta.BetaMessageParam[]): Promise<{ draft: Draft; content: Anthropic.Beta.BetaContentBlock[] }> {
   let response: Anthropic.Beta.BetaMessage;
   try {
     response = await client.beta.messages
       .stream({
         model: MODEL,
         max_tokens: MAX_TOKENS,
-        system,
         messages,
         output_config: { effort: EFFORT, format: { type: 'json_schema', schema: DRAFT_SCHEMA } },
         // A call about medicine or security can trip a safety filter: another model answers then.

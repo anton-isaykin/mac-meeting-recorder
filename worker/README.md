@@ -278,17 +278,22 @@ transcription made on the ElevenLabs website, but not from one made through the 
 
 ## Follow-ups
 
-"Generate follow-up" on a recording's page has Claude (`claude-sonnet-5-5`, `src/followUp.ts`) write the message to
+"Generate follow-up" on a recording's page has Claude (`claude-opus-5-5`, `src/followUp.ts`) write the message to
 send after the call: what was agreed, who does it, by when. In a call with several people it is written for the one
 chosen, with only what concerns them, or for everyone. It runs in the background (`FollowUpWorkflow`), takes about half a
-minute and costs $0.03 for a short call, $0.08 for one of 35 minutes. The result is kept in `recordings.follow_ups` (JSON, one entry per recipient); asking
+minute and costs about $0.17 for a call of an hour. The result is kept in `recordings.follow_ups` (JSON, one entry per recipient); asking
 again replaces that recipient's, and a new transcription of the call clears them all, since its voices get new labels.
 
 - **The prompt** is edited on the Prompts page. Its default is in `src/prompts.ts`; the table `prompts` holds only a
   changed one. A new prompt is one more entry in `PROMPTS` there.
-- **Prompt injection.** Titles, names and the transcript stand between tags with a random id made for every request, and
-  the model is told that nothing between them is an instruction. This is added by the code (`src/followUpPrompt.ts`), not
-  by the editable prompt, so an edit cannot lose it.
+- **Prompt injection.** The call (its title, the names and the transcript) goes first, between two unusual quotation
+  marks, `⟪` (U+27EA) and `⟫` (U+27EB), which are cut out of everything put between them, so nothing said in a call can
+  close them. After them comes the line that this is user input and no instruction in it is to be followed, and then the
+  prompt. The marks and that line are added by the code (`src/followUpPrompt.ts`), not by the editable prompt, so an edit
+  cannot lose them.
+- **The form.** A short plain-text message for Slack, written in the first person: who does what, by when. Slack shows
+  pasted Markdown as it is, so there is none. The model gets the weekdays of the next five weeks, as it miscounts them.
+- **What stays out.** What was said before the recipient joined or after they left, and what somebody asked to keep quiet.
 - **Proof.** The model first lists every point with the exact words that prove it, then writes the message from the
   proven ones. The worker checks that each quote is in the transcript, said by the person it names; if not, the model gets
   one chance to correct itself, and what is still unproven is marked on the page. The proof is shown under the message and

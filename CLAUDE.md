@@ -123,8 +123,8 @@ recordings with ElevenLabs. See README.md for user-facing behavior.
   `FOLLOW_UP`), which has Claude (model constant in `src/followUp.ts`, `@anthropic-ai/sdk`) write the message to send after
   the call. Kept in `recordings.follow_ups`: JSON by recipient (a voice's label or `all`), changed only with
   `json_patch`, guarded by the run's `requestedAt`; `saveTranscript` empties it, as labels change. `src/followUpPrompt.ts`
-  (pure, unit-tested) holds what a prompt edit must not lose: the transcript between tags with a random id (prompt
-  injection), the answer's schema (points with quotes before the message), and the check that every quote was said by
+  (pure, unit-tested) holds what a prompt edit must not lose: the call between the marks U+27EA and U+27EB, cut out of
+  the text itself, with the line that nothing there is an instruction (prompt injection), the answer's schema (points with quotes before the message), and the check that every quote was said by
   the person it names. The editable prompts are `PROMPTS` in `src/prompts.ts` (the defaults); the D1 table `prompts`
   holds only changed ones. All prompts are edited on the one page `/prompts`.
 - MCP server (`src/mcp.ts`): `/mcp`, read-only tools `list_calls` (filters: day or moment, person, app, title),
