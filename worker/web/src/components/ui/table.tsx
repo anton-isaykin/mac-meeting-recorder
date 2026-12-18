@@ -1,8 +1,19 @@
 import * as React from "react"
 import { cn } from "@/lib/utils"
 
+/**
+ * On a phone (under `sm`) a `stack` table is a list instead: no header, each row a block whose
+ * cells flow one after another and wrap. A cell takes a line of its own with `max-sm:basis-full`
+ * and moves with `max-sm:order-*`.
+ */
+const stacked = cn(
+  "max-sm:block max-sm:[&>colgroup]:hidden max-sm:[&>thead]:hidden max-sm:[&>tbody]:block",
+  "max-sm:[&_tr]:flex max-sm:[&_tr]:flex-wrap max-sm:[&_tr]:items-center max-sm:[&_tr]:gap-x-2 max-sm:[&_tr]:gap-y-2 max-sm:[&_tr]:px-3 max-sm:[&_tr]:py-2.5",
+  "max-sm:[&_td]:h-auto max-sm:[&_td]:min-w-0 max-sm:[&_td]:p-0",
+)
+
 /** A framed table; `bare` drops the frame (e.g. for a transcript). */
-function Table({ className, bare, ...props }: React.ComponentProps<"table"> & { bare?: boolean }) {
+function Table({ className, bare, stack, ...props }: React.ComponentProps<"table"> & { bare?: boolean; stack?: boolean }) {
   return (
     <div
       data-slot="table-container"
@@ -10,7 +21,7 @@ function Table({ className, bare, ...props }: React.ComponentProps<"table"> & { 
     >
       <table
         data-slot="table"
-        className={cn("w-full caption-bottom text-sm", className)}
+        className={cn("w-full caption-bottom text-sm", stack && stacked, className)}
         {...props}
       />
     </div>

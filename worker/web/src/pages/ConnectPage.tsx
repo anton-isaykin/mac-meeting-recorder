@@ -77,7 +77,7 @@ export function ConnectPage() {
       </Section>
 
       <Section title="What it can do" description="Everything is read-only: an app cannot rename, change or delete anything.">
-        <Table className="min-w-[36rem]">
+        <Table stack className="sm:min-w-[36rem]">
           <TableHeader>
             <TableRow>
               <TableHead>Tool</TableHead>
@@ -87,8 +87,8 @@ export function ConnectPage() {
           <TableBody>
             {TOOLS.map(([name, what]) => (
               <TableRow key={name}>
-                <TableCell className="align-top font-mono text-xs">{name}</TableCell>
-                <TableCell className="whitespace-normal">{what}</TableCell>
+                <TableCell className="align-top font-mono text-xs max-sm:basis-full">{name}</TableCell>
+                <TableCell className="whitespace-normal max-sm:basis-full">{what}</TableCell>
               </TableRow>
             ))}
           </TableBody>

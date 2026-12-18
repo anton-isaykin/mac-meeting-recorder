@@ -282,7 +282,7 @@ function Voices({
     <Section title="Voices">
       {rows.length > 0 && (
         <div ref={table}>
-          <Table>
+          <Table stack>
             <TableHeader>
               <TableRow>
                 <TableHead className="w-0 pr-0">
@@ -292,7 +292,7 @@ function Voices({
                 {open && <TableHead>Matched</TableHead>}
                 {open && <TableHead className="hidden text-right sm:table-cell">Words</TableHead>}
                 <TableHead className="hidden text-right sm:table-cell">Speech</TableHead>
-                <TableHead className="min-w-[17rem]">Who is it</TableHead>
+                <TableHead className="sm:min-w-[17rem]">Who is it</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -301,6 +301,7 @@ function Voices({
                 const adding = voiceKey(recording.id, s.label) in naming.adding;
                 // A voice that can still go to ElevenLabs has samples to choose from.
                 const choosable = s.voiceId === null && s.match !== 'minor' && s.match !== 'skipped';
+                const field = (s.match !== 'skipped' && s.voiceId === null) || editing === s.label;
                 const faint = s.match === 'unknown' || s.match === 'skipped' || (s.match === 'minor' && s.personId === null);
                 return (
                   <TableRow key={s.label} data-unknown={s.match === 'unknown' ? '' : undefined}>
@@ -318,7 +319,7 @@ function Voices({
                         s.match !== 'minor' && <PlayButton src={sampleUrl(recording.id, s.label)} label={s.name} />
                       )}
                     </TableCell>
-                    <TableCell className={cn('font-medium', faint && 'text-muted-foreground')} title={s.label}>
+                    <TableCell className={cn('font-medium max-sm:flex-1', faint && 'text-muted-foreground')} title={s.label}>
                       {s.name}
                       {s.isMe && s.named && (
                         <Badge variant="outline" className="ml-2 font-normal">
@@ -333,9 +334,10 @@ function Voices({
                     )}
                     {open && <TableCell className="hidden text-right tabular-nums sm:table-cell">{s.words}</TableCell>}
                     <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(s.seconds)}</TableCell>
-                    <TableCell>
+                    {/* On a phone a field takes a line of its own; a lone button stays on the name's line. */}
+                    <TableCell className={cn(field && 'max-sm:basis-full')}>
                       {s.match === 'skipped' && (
-                        <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => change(api.skipVoice(recording.id, s.label, false))}>
+                        <Button type="button" variant="ghost" size="sm" className="h-9 px-2 sm:h-7" onClick={() => change(api.skipVoice(recording.id, s.label, false))}>
                           Name it after all
                         </Button>
                       )}
@@ -347,7 +349,7 @@ function Voices({
                               type="button"
                               variant="ghost"
                               size="sm"
-                              className="h-7 shrink-0 px-2"
+                              className="h-9 shrink-0 px-2 sm:h-7"
                               title="Several people under one label, or nobody worth naming: stop offering this voice"
                               onClick={() => change(api.skipVoice(recording.id, s.label, true))}
                             >
@@ -369,7 +371,7 @@ function Voices({
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                className="h-7 shrink-0 px-2"
+                                className="h-9 shrink-0 px-2 sm:h-7"
                                 title="Take the name off this voice"
                                 onClick={() => change(api.unnameVoice(recording.id, s.label))}
                               >
@@ -400,7 +402,7 @@ function Voices({
                                 setEditing(null);
                               }}
                             />
-                            <Button type="button" variant="ghost" size="sm" className="h-7 shrink-0 px-2" onClick={() => setEditing(null)}>
+                            <Button type="button" variant="ghost" size="sm" className="h-9 shrink-0 px-2 sm:h-7" onClick={() => setEditing(null)}>
                               Cancel
                             </Button>
                           </div>
@@ -409,7 +411,7 @@ function Voices({
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="h-7 px-2 text-muted-foreground"
+                            className="h-9 px-2 text-muted-foreground sm:h-7"
                             title="Not them? Say whose voice this is: it gets a profile of its own in ElevenLabs"
                             onClick={() => setEditing(s.label)}
                           >
@@ -487,33 +489,28 @@ function Dialogue({
     return <Muted>{recording.transcript === null ? 'Not transcribed yet.' : 'No speech recognized.'}</Muted>;
   }
   const unknown = new Set(recording.speakers.filter((s) => s.match === 'unknown' || s.match === 'skipped').map((s) => s.label));
+  // On a wide screen three columns: the time (which plays from there), the name, the words. On a
+  // phone there is no room for columns: the name on a line of its own, the words under it as a
+  // paragraph, and no times.
   return (
-    <Table bare className="leading-6">
-      <TableBody>
-        {lines.map((line, i) => (
-          <TableRow key={i} className="border-0 hover:bg-transparent">
-            <TableCell className="h-auto w-0 py-1 pr-3 pl-0 align-top">
-              <button
-                type="button"
-                onClick={() => onSeek(line.start)}
-                className="rounded-sm text-xs text-muted-foreground tabular-nums outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                title={`Play from here (${duration(line.start)} into the call)`}
-              >
-                {clockAt(recording.startedAt, line.start) ?? duration(line.start)}
-              </button>
-            </TableCell>
-            <TableCell
-              className={cn('h-auto w-0 py-1 pr-4 pl-0 align-top font-medium', unknown.has(line.label) && 'text-muted-foreground')}
-            >
-              {line.name}
-            </TableCell>
-            <TableCell className="h-auto py-1 pl-0 whitespace-normal">
-              <div className="max-w-[72ch]">{line.text}</div>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <div className="space-y-5 sm:grid sm:grid-cols-[auto_auto_minmax(0,1fr)] sm:items-baseline sm:gap-y-2 sm:space-y-0 sm:text-sm sm:leading-6">
+      {lines.map((line, i) => (
+        <div key={i} className="sm:contents">
+          <button
+            type="button"
+            onClick={() => onSeek(line.start)}
+            className="hidden justify-self-start rounded-sm pr-3 text-xs text-muted-foreground tabular-nums outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring sm:block"
+            title={`Play from here (${duration(line.start)} into the call)`}
+          >
+            {clockAt(recording.startedAt, line.start) ?? duration(line.start)}
+          </button>
+          <div className={cn('text-sm font-semibold sm:pr-4 sm:font-medium sm:whitespace-nowrap', unknown.has(line.label) && 'text-muted-foreground')}>
+            {line.name}
+          </div>
+          <p className="mt-1 max-w-[72ch] text-base leading-7 [overflow-wrap:anywhere] sm:mt-0 sm:text-sm sm:leading-6">{line.text}</p>
+        </div>
+      ))}
+    </div>
   );
 }
 

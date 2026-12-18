@@ -185,7 +185,9 @@ export function UploadPage() {
                 </span>
               </span>
             ) : (
-              <span className="text-muted-foreground">Choose a file, drop it anywhere on the page, or paste it (⌘V)</span>
+              <span className="text-muted-foreground">
+                Choose a file<span className="max-sm:hidden">, drop it anywhere on the page, or paste it (⌘V)</span>
+              </span>
             )}
             <input
               id="file"

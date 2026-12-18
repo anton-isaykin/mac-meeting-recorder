@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useData } from '@/lib/useData';
+import { cn } from '@/lib/utils';
 
 export function PeoplePage() {
   const { data, error, reload } = useData(api.people);
@@ -22,7 +23,8 @@ export function PeoplePage() {
       {!data && !error && <Muted>Loading…</Muted>}
       {data && data.length === 0 && <Muted>Nobody yet. People appear once their voices are named.</Muted>}
       {data && data.length > 0 && (
-        <Table className="min-w-[40rem]">
+        // On a phone each person is a block: the name, then the numbers, then the profiles and Merge.
+        <Table stack className="sm:min-w-[40rem]">
           <TableHeader>
             <TableRow>
               <TableHead className="w-full">Name</TableHead>
@@ -79,7 +81,8 @@ function PersonRow({ person: p, people, onDone }: { person: Person; people: Pers
 
   return (
     <TableRow className="group">
-      <TableCell className="font-medium">
+      {/* On a phone the name leaves room for the delete button only. */}
+      <TableCell className="font-medium max-sm:grow max-sm:basis-[calc(100%-2.5rem)]">
         {editing ? (
           <form
             className="flex items-center gap-1.5"
@@ -92,16 +95,16 @@ function PersonRow({ person: p, people, onDone }: { person: Person; people: Pers
           >
             <Input
               autoFocus
-              className="h-7 w-48 px-2 text-base sm:text-sm"
+              className="h-9 min-w-0 flex-1 px-2 text-base sm:h-7 sm:w-48 sm:flex-none sm:text-sm"
               value={name}
               aria-label={`New name for ${p.displayName}`}
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => e.key === 'Escape' && stopEditing()}
             />
-            <Button type="submit" size="sm" variant="outline" className="h-7 px-2.5">
+            <Button type="submit" size="sm" variant="outline" className="h-9 px-2.5 sm:h-7">
               Save
             </Button>
-            <Button type="button" size="sm" variant="ghost" className="h-7 px-2" onClick={stopEditing}>
+            <Button type="button" size="sm" variant="ghost" className="h-9 px-2 sm:h-7" onClick={stopEditing}>
               Cancel
             </Button>
           </form>
@@ -127,20 +130,26 @@ function PersonRow({ person: p, people, onDone }: { person: Person; people: Pers
         )}
         {error && <div className="text-xs font-normal whitespace-normal text-destructive">{error}</div>}
       </TableCell>
-      <TableCell className="text-right tabular-nums">{p.recordings}</TableCell>
-      <TableCell className="text-muted-foreground">
+      <TableCell className="text-right tabular-nums max-sm:order-2 max-sm:text-muted-foreground">
+        {p.recordings}
+        <span className="sm:hidden"> {p.recordings === 1 ? 'recording' : 'recordings'}</span>
+      </TableCell>
+      <TableCell className={cn('text-muted-foreground max-sm:order-2', p.lastHeard && "max-sm:before:mr-2 max-sm:before:content-['·']")}>
+        {p.lastHeard && <span className="sm:hidden">last heard </span>}
         <Time iso={p.lastHeard} />
       </TableCell>
-      <TableCell className="font-mono text-xs text-muted-foreground">
+      <TableCell className="font-mono text-xs text-muted-foreground max-sm:order-3 max-sm:basis-full max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere]">
+        <span className="font-sans text-sm sm:hidden">ElevenLabs: </span>
         {p.voices.length > 0 ? (
           p.voices.map((v) => v.id).join(', ')
         ) : (
           <Link to="/voices" className="font-sans text-sm hover:text-foreground hover:underline">
-            None yet
+            <span className="max-sm:hidden">None yet</span>
+            <span className="sm:hidden">none yet</span>
           </Link>
         )}
       </TableCell>
-      <TableCell>
+      <TableCell className={cn('max-sm:order-4', p.isMe && 'max-sm:hidden')}>
         {!p.isMe && (
           <Select
             value=""
@@ -156,7 +165,7 @@ function PersonRow({ person: p, people, onDone }: { person: Person; people: Pers
           >
             <SelectTrigger
               size="sm"
-              className="w-36 border-transparent text-sm shadow-none hover:border-input data-[size=sm]:h-7 dark:bg-transparent"
+              className="w-36 border-transparent text-sm shadow-none hover:border-input data-[size=sm]:h-7 max-sm:border-input max-sm:data-[size=sm]:h-9 dark:bg-transparent"
               aria-label={`Merge ${p.displayName} into another person`}
             >
               <SelectValue placeholder="Merge into…" />
@@ -173,12 +182,12 @@ function PersonRow({ person: p, people, onDone }: { person: Person; people: Pers
           </Select>
         )}
       </TableCell>
-      <TableCell className="pl-0">
+      <TableCell className={cn('pl-0 max-sm:order-1', p.isMe && 'max-sm:hidden')}>
         {!p.isMe && (
           <Button
             variant="ghost"
             size="icon-xs"
-            className="text-muted-foreground hover:text-destructive"
+            className="text-muted-foreground hover:text-destructive max-sm:size-8"
             title={`Delete ${p.displayName}`}
             aria-label={`Delete ${p.displayName}`}
             onClick={() => {

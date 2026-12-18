@@ -51,10 +51,10 @@ export function PersonPicker({
   }
 
   return (
-    <form onSubmit={submit}>
-      <div className="flex items-center gap-1.5">
+    <form onSubmit={submit} className="min-w-0 max-sm:flex-1">
+      <div className="flex items-center gap-1.5 max-sm:flex-wrap">
       <Input
-        className="h-7 w-44 px-2 text-base sm:text-sm"
+        className="h-9 min-w-0 flex-1 px-2 text-base sm:h-7 sm:w-44 sm:flex-none sm:text-sm"
         placeholder="Name or pick…"
         aria-label={label}
         aria-describedby={message ? errorId : undefined}
@@ -71,10 +71,10 @@ export function PersonPicker({
           <option key={p.id} value={p.displayName} />
         ))}
       </datalist>
-      <Button type="submit" size="sm" variant="outline" className="h-7 px-2.5" disabled={busy || !typed || unchanged}>
+      <Button type="submit" size="sm" variant="outline" className="h-9 px-2.5 sm:h-7" disabled={busy || !typed || unchanged}>
         {busy ? 'Saving…' : action}
       </Button>
-      {isNew && !unchanged && !message && <span className="text-xs text-muted-foreground">new person</span>}
+      {isNew && !unchanged && !message && <span className="text-xs text-muted-foreground max-sm:order-last max-sm:basis-full">new person</span>}
       </div>
       {message && (
         <p id={errorId} className="mt-0.5 text-xs whitespace-normal text-destructive">

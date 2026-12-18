@@ -56,7 +56,7 @@ export function SamplePlayer({
     <span className="inline-flex items-center gap-1">
       {/* A new button for every sample: the one stepped to starts playing at once. */}
       <PlayButton key={sample} src={sampleUrl(recordingId, label, sample)} label={name} autoPlay={stepped} />
-      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground" disabled={busy || only} title={hint} aria-label={hint} onClick={next}>
+      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground max-sm:size-8" disabled={busy || only} title={hint} aria-label={hint} onClick={next}>
         <SkipForward />
       </Button>
       {count !== null && count > 1 && (
@@ -132,7 +132,7 @@ export function AddToElevenLabs({ tooShort, adding, onAdd }: { tooShort: boolean
     <Button
       size="sm"
       variant="outline"
-      className="h-7 px-2.5"
+      className="h-9 px-2.5 sm:h-7"
       title="Add this voice to the ElevenLabs speaker library, so future calls recognize it"
       onClick={onAdd}
     >

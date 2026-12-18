@@ -10,6 +10,10 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { duration, localDay, money, plural, shortError } from '@/lib/format';
 import { useData } from '@/lib/useData';
+import { cn } from '@/lib/utils';
+
+/** On a phone the cells of a row run in one line: a dot before each one after the first. */
+const DOT = "max-sm:before:mr-2 max-sm:before:content-['·']";
 
 const inProgress = (r: RecordingSummary) => r.status === 'uploaded' || r.status === 'transcribing';
 /** Not transcribed (yet): a row that has a status to show instead of its cost and people. */
@@ -42,7 +46,8 @@ export function RecordingsPage() {
       )}
       {shown && data && data.length > 0 && shown.length === 0 && <Muted>No calls match these filters.</Muted>}
       {shown && shown.length > 0 && (
-        <Table>
+        // On a phone each call is a block: its name, then when, the app and the length in one line.
+        <Table stack>
           <TableHeader>
             <TableRow>
               <TableHead>When</TableHead>
@@ -66,22 +71,34 @@ export function RecordingsPage() {
                     else navigate(href);
                   }}
                 >
-                  <TableCell className="font-medium">
+                  <TableCell className="font-medium max-sm:font-normal max-sm:text-muted-foreground">
                     <Link to={href} onClick={(e) => e.stopPropagation()} className="rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                       <Time iso={r.startedAt} fallback={r.id} />
                     </Link>
                   </TableCell>
-                  <TableCell className="max-w-0 min-w-40 truncate" title={r.title ?? undefined}>
+                  <TableCell
+                    className="max-w-0 min-w-40 truncate max-sm:order-first max-sm:max-w-none max-sm:basis-full max-sm:font-medium max-sm:whitespace-normal"
+                    title={r.title ?? undefined}
+                  >
                     {r.title ?? <span className="text-muted-foreground">Untitled</span>}
-                    {/* Narrow screens have no Cost and People columns: what is going on goes under the name. */}
-                    {(busy(r) || r.unknownVoices > 0) && (
-                      <div className="mt-1 md:hidden">
-                        {busy(r) ? <Status recording={r} /> : <VoicesToName count={r.unknownVoices} />}
+                    {/* Narrow screens have no Cost and People columns: what is going on, or who spoke, goes under the name. */}
+                    {(busy(r) || r.unknownVoices > 0 || r.people) && (
+                      <div className="mt-1 flex items-center gap-2 font-normal md:hidden">
+                        {busy(r) ? (
+                          <Status recording={r} />
+                        ) : (
+                          <>
+                            {r.people && <span className="min-w-0 truncate text-muted-foreground">{r.people}</span>}
+                            {r.unknownVoices > 0 && <VoicesToName count={r.unknownVoices} />}
+                          </>
+                        )}
                       </div>
                     )}
                   </TableCell>
-                  <TableCell className="hidden sm:table-cell">{r.app}</TableCell>
-                  <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(r.durationSeconds)}</TableCell>
+                  <TableCell className={cn('text-muted-foreground sm:text-foreground', r.app ? DOT : 'max-sm:hidden')}>{r.app}</TableCell>
+                  <TableCell className={cn('text-right tabular-nums max-sm:text-muted-foreground', r.durationSeconds !== null ? DOT : 'max-sm:hidden')}>
+                    {duration(r.durationSeconds)}
+                  </TableCell>
                   {busy(r) ? (
                     // No cost and no people yet: their place says what is going on.
                     <>
@@ -164,14 +181,14 @@ function Filters({
 }) {
   return (
     <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 max-sm:w-full">
         <label className="text-muted-foreground" htmlFor="filter-from">
           From
         </label>
         <Input
           id="filter-from"
           type="date"
-          className="h-8 w-auto px-2"
+          className="h-8 w-auto px-2 max-sm:min-w-0 max-sm:flex-1"
           value={filter.from}
           max={filter.to || undefined}
           onChange={(e) => onChange({ ...filter, from: e.target.value })}
@@ -182,7 +199,7 @@ function Filters({
         <Input
           id="filter-to"
           type="date"
-          className="h-8 w-auto px-2"
+          className="h-8 w-auto px-2 max-sm:min-w-0 max-sm:flex-1"
           value={filter.to}
           min={filter.from || undefined}
           onChange={(e) => onChange({ ...filter, to: e.target.value })}

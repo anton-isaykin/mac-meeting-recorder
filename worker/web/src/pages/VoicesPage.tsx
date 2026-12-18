@@ -156,14 +156,25 @@ function VoiceHeader({ last }: { last: string }) {
   );
 }
 
+/** On a phone (the tables stack): a line of its own under the voice. */
 function RecordingCell({ fragment: f, more = 0 }: { fragment: Fragment; more?: number }) {
   return (
-    <TableCell className="truncate">
+    <TableCell className="truncate max-sm:order-2 max-sm:basis-full">
       <Link to={`/recordings/${f.recordingId}`} className="rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
         <Time iso={f.startedAt} fallback={f.recordingId} />
       </Link>
       {(f.title ?? f.app) && <span className="text-muted-foreground"> · {f.title ?? f.app}</span>}
       {more > 0 && <span className="text-muted-foreground"> · +{more} more</span>}
+    </TableCell>
+  );
+}
+
+/** How long the voice speaks; on a phone, where there is no header, it says so. */
+function SpeechCell({ seconds }: { seconds: number }) {
+  return (
+    <TableCell className="text-right tabular-nums max-sm:text-muted-foreground">
+      <span className="sm:hidden">speaks </span>
+      {duration(seconds)}
     </TableCell>
   );
 }
@@ -189,7 +200,7 @@ function UnknownTable({
   };
   return (
     <>
-      <Table className="min-w-[42rem] table-fixed">
+      <Table stack className="table-fixed sm:min-w-[42rem]">
         <Columns />
         <VoiceHeader last="Who is it" />
         <TableBody>
@@ -208,19 +219,19 @@ function UnknownTable({
                     onSample={(n) => setSamples((all) => ({ ...all, [key]: n }))}
                   />
                 </TableCell>
-                <TableCell className="font-medium text-muted-foreground" title={f.label}>
+                <TableCell className="font-medium text-muted-foreground max-sm:flex-1" title={f.label}>
                   {name}
                 </TableCell>
                 <RecordingCell fragment={f} />
-                <TableCell className="text-right tabular-nums">{duration(f.seconds)}</TableCell>
-                <TableCell>
+                <SpeechCell seconds={f.seconds} />
+                <TableCell className="max-sm:order-3 max-sm:basis-full">
                   <div className="flex items-center gap-1">
                     <PersonPicker people={people} action="Name" label={`Who is ${where}`} onSubmit={(ref) => onName(f, ref, samples[key] ?? 0)} />
                     <Button
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-7 shrink-0 px-2"
+                      className="h-9 shrink-0 px-2 sm:h-7"
                       title="Several people under one label, or nobody worth naming: stop offering this voice"
                       onClick={() => onSkip([f])}
                     >
@@ -239,7 +250,7 @@ function UnknownTable({
             type="button"
             variant="ghost"
             size="sm"
-            className="h-7 px-2"
+            className="h-9 px-2 sm:h-7"
             title="Leave every voice in this list unnamed: they are not offered again and not added to ElevenLabs"
             onClick={skipAll}
           >
@@ -278,7 +289,7 @@ function NotInElevenLabs({
       title="Not in ElevenLabs yet"
       description="People with a name here whose voice ElevenLabs does not know yet: yours, or voices with too little solo speech to add."
     >
-      <Table className="min-w-[42rem] table-fixed">
+      <Table stack className="table-fixed sm:min-w-[42rem]">
         <Columns />
         <VoiceHeader last="" />
         <TableBody>
@@ -287,10 +298,10 @@ function NotInElevenLabs({
               <TableCell className="pr-0">
                 <PlayButton src={sampleUrl(f.recordingId, f.label)} label={f.personName ?? f.label} />
               </TableCell>
-              <TableCell className="truncate font-medium">{f.personName}</TableCell>
+              <TableCell className="truncate font-medium max-sm:flex-1">{f.personName}</TableCell>
               <RecordingCell fragment={f} more={more} />
-              <TableCell className="text-right tabular-nums">{duration(f.seconds)}</TableCell>
-              <TableCell>
+              <SpeechCell seconds={f.seconds} />
+              <TableCell className="max-sm:order-3 max-sm:basis-full">
                 <div className="flex flex-wrap items-center gap-1">
                   <AddToElevenLabs
                     tooShort={f.seconds < minSpeechSeconds}
@@ -302,7 +313,7 @@ function NotInElevenLabs({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-7 shrink-0 px-2"
+                      className="h-9 shrink-0 px-2 sm:h-7"
                       title="Take the name off this voice: it is unknown again and can be named anew or skipped"
                       onClick={async () => {
                         await api.unnameVoice(f.recordingId, f.label).catch(() => {});
@@ -324,7 +335,7 @@ function NotInElevenLabs({
 
 function ProfilesTable({ profiles, people, onChange }: { profiles: ProfileRow[]; people: Person[]; onChange: (message: string) => void }) {
   return (
-    <Table className="min-w-[36rem]">
+    <Table stack className="sm:min-w-[36rem]">
       <TableHeader>
         <TableRow>
           <TableHead className="w-0 pr-0">
@@ -346,7 +357,7 @@ function ProfilesTable({ profiles, people, onChange }: { profiles: ProfileRow[];
             <TableCell className="pr-0">
               <PlayButton src={profileSampleUrl(p.id)} label={`the voice of profile ${p.id}`} />
             </TableCell>
-            <TableCell>
+            <TableCell className="max-sm:flex-1 max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere]">
               <span className="font-mono text-xs">{p.id}</span>
               {p.libraryName && p.libraryName !== p.personName && (
                 <span className="text-muted-foreground" title="The profile's name in ElevenLabs">
@@ -360,8 +371,11 @@ function ProfilesTable({ profiles, people, onChange }: { profiles: ProfileRow[];
                 </Badge>
               )}
             </TableCell>
-            <TableCell className="text-right tabular-nums">{p.recordings}</TableCell>
-            <TableCell>
+            <TableCell className="text-right tabular-nums max-sm:text-muted-foreground">
+              {p.recordings}
+              <span className="sm:hidden"> {p.recordings === 1 ? 'recording' : 'recordings'}</span>
+            </TableCell>
+            <TableCell className="max-sm:order-3 max-sm:basis-full">
               <PersonPicker
                 key={`${p.personId}:${p.personName}`}
                 people={people}
@@ -391,7 +405,7 @@ function DeleteProfileButton({ profile: p, onDone }: { profile: ProfileRow; onDo
     <Button
       variant="ghost"
       size="icon-xs"
-      className="text-muted-foreground hover:text-destructive"
+      className="text-muted-foreground hover:text-destructive max-sm:size-8"
       disabled={busy}
       title={`Delete profile ${p.id} from ElevenLabs`}
       aria-label={`Delete profile ${p.id} (${owner}) from ElevenLabs`}

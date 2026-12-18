@@ -1,3 +1,4 @@
+import { LogOut } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { CHANGED, api } from '@/api';
@@ -25,7 +26,7 @@ export function Layout() {
             <span className="hidden sm:inline">Meeting Recorder</span>
           </Link>
           {/* On a phone the pages do not all fit: they scroll sideways. */}
-          <nav aria-label="Pages" className="-my-1 flex min-w-0 gap-1 overflow-x-auto py-1 [scrollbar-width:none]">
+          <nav aria-label="Pages" className="-my-1 flex min-w-0 gap-1 overflow-x-auto py-1 [scrollbar-width:none] max-sm:gap-0">
             {links.map((link) => (
               <NavLink
                 key={link.to}
@@ -33,7 +34,7 @@ export function Layout() {
                 end={link.end}
                 className={({ isActive }) =>
                   cn(
-                    'flex items-center gap-1.5 px-2.5 py-1 text-sm text-muted-foreground hover:text-foreground',
+                    'flex items-center gap-1.5 px-2.5 py-1 text-sm text-muted-foreground hover:text-foreground max-sm:px-2',
                     focus,
                     isActive && 'bg-accent text-foreground',
                   )
@@ -51,8 +52,14 @@ export function Layout() {
               </NavLink>
             ))}
           </nav>
-          <a href="/auth/logout" className={cn('ml-auto shrink-0 px-1 text-sm text-muted-foreground hover:text-foreground', focus)}>
-            Sign out
+          <a
+            href="/auth/logout"
+            className={cn('ml-auto shrink-0 px-1 text-sm text-muted-foreground hover:text-foreground max-sm:-mr-1 max-sm:p-1.5', focus)}
+            title="Sign out"
+          >
+            {/* On a phone the pages need the room. */}
+            <LogOut className="size-4 sm:hidden" aria-hidden />
+            <span className="max-sm:sr-only">Sign out</span>
           </a>
         </div>
       </header>

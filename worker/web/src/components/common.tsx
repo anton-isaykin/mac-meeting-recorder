@@ -154,7 +154,7 @@ export function PlayButton({ src, label, autoPlay = false }: { src: string; labe
       aria-label={hint}
       aria-pressed={state === 'playing'}
       aria-busy={state === 'loading'}
-      className={cn(state === 'error' && 'border-destructive/50 text-destructive', state === 'loading' && 'animate-pulse')}
+      className={cn('max-sm:size-8', state === 'error' && 'border-destructive/50 text-destructive', state === 'loading' && 'animate-pulse')}
     >
       {state === 'playing' ? <Pause /> : <Play />}
     </Button>
